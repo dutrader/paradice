@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paradice Dice Lab v2 — Agentes adaptativos</title>
+<style>
+:root{
+  --bg:#0e1116; --bg2:#151a22; --bg3:#1b2230; --line:#26303f;
+  --txt:#e8edf5; --mut:#8b98ab; --acc:#4ceccd; --acc2:#8970e5;
+  --win:#31d68a; --lose:#ef5c78; --warn:#f0b23c;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1,h2,h3{margin:0;font-weight:650}
+h1{font-size:17px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.13em;color:var(--mut)}
+a{color:var(--acc)}
+code,pre,.mono{font-family:var(--mono)}
+header{position:sticky;top:0;z-index:20;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:11px 16px;background:#12161d;border-bottom:1px solid var(--line)}
+.logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--acc),var(--acc2))}
+.pill{font-size:11px;font-weight:700;padding:4px 9px;border-radius:99px;border:1px solid var(--line);color:var(--mut);text-transform:uppercase}
+.pill.on{color:#062b23;background:var(--acc);border-color:var(--acc)}
+.pill.live{color:#2b0d12;background:var(--lose);border-color:var(--lose)}
+.pill.paper{color:#221a05;background:var(--warn);border-color:var(--warn)}
+main{max-width:1180px;margin:0 auto;padding:16px;display:grid;gap:14px}
+section{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:820px){.grid2{grid-template-columns:1fr}}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+label{display:block;font-size:11px;color:var(--mut);margin-bottom:4px;text-transform:uppercase;letter-spacing:.08em}
+input,select,button{font:inherit;color:var(--txt);background:var(--bg3);border:1px solid var(--line);border-radius:9px;padding:8px 10px;outline:none}
+input:focus,select:focus{border-color:var(--acc2)}
+input[type=range]{padding:0;height:26px}
+input[type=checkbox]{width:auto}
+button{cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.primary{background:linear-gradient(135deg,var(--acc),#37c3ab);color:#05231d;font-weight:750;border:0}
+button.danger{background:linear-gradient(135deg,var(--lose),#c94059);color:#2b0d12;font-weight:750;border:0}
+button.ghost{background:transparent}
+.f{flex:1 1 190px;min-width:130px}
+.muted{color:var(--mut)} .small{font-size:12px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:9px}
+.kpi>div{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.kpi b{display:block;font:650 16px/1.2 var(--mono);margin-top:3px}
+.bar{position:relative;height:46px;border-radius:10px;overflow:hidden;background:#1d2532;border:1px solid var(--line)}
+.zone{position:absolute;top:0;bottom:0;background:rgba(76,236,205,.16);border-left:1px solid rgba(76,236,205,.5);border-right:1px solid rgba(76,236,205,.5)}
+.mark{position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 12px #fff;transition:left .25s}
+.mark.win{background:var(--win);box-shadow:0 0 14px var(--win)}
+.mark.lose{background:var(--lose);box-shadow:0 0 14px var(--lose)}
+#agents{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:11px}
+.agent{background:var(--bg3);border:1px solid var(--line);border-radius:12px;padding:11px;border-top:3px solid var(--c)}
+.agent.dead{opacity:.45;filter:grayscale(.6)}
+.agent h3{font-size:13px;display:flex;justify-content:space-between;gap:8px}
+.agent .g{display:grid;grid-template-columns:1fr 1fr;gap:4px 9px;margin:8px 0;font:11px/1.35 var(--mono);color:var(--mut)}
+.agent .g b{color:var(--txt);font-weight:600}
+.agent canvas{width:100%;height:34px;display:block;margin-top:6px}
+.tag{font:10px var(--mono);padding:2px 6px;border-radius:5px;background:#0f151e;border:1px solid var(--line);color:var(--mut);margin-right:4px}
+.arms{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;margin-top:8px}
+.arm{height:14px;border-radius:3px;background:#0f151e}
+#log{max-height:250px;overflow:auto;font:11px/1.5 var(--mono)}
+#log div{padding:3px 0;border-bottom:1px dashed #1e2733}
+#log .w{color:var(--win)} #log .l{color:var(--lose)}
+canvas.chart{width:100%;height:170px;background:#0c1119;border-radius:10px;border:1px solid var(--line);display:block}
+.sw{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
+pre{background:#0c1119;border:1px solid var(--line);border-radius:9px;padding:9px;font-size:11px;overflow:auto;max-height:180px;margin:6px 0 0}
+.hr{height:1px;background:var(--line);margin:12px 0}
+.verdict{margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--line);background:#0f151e;font-size:13px}
+.verdict.bad{border-color:var(--lose)} .verdict.ok{border-color:var(--win)} .verdict.neutral{border-color:var(--warn)}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"></div>
+  <div style="flex:1 1 200px">
+    <h1>Paradice Dice Lab v2</h1>
+    <div class="small muted">bandit bayesiano de retorno · multiplicador aprendido · evolução · agente de controle</div>
+  </div>
+  <span id="connPill" class="pill">offline</span>
+  <span id="modePill" class="pill paper">paper</span>
+  <span id="runPill" class="pill">parado</span>
+</header>
+
+<main>
+
+<section>
+  <h2>1 · Conexão</h2>
+  <p class="small muted" style="margin:8px 0 12px">
+    Gere o <b>Bet Token</b> em <a href="https://paradice.in/account/api" target="_blank" rel="noopener">paradice.in/account/api</a>.
+    O token fica só na memória da aba (não é salvo). Sem token, roda em <b>paper</b>.
+  </p>
+  <div class="row">
+    <div class="f"><label>Endpoint GraphQL</label><input id="endpoint" value="https://api.paradice.in/api.php"></div>
+    <div class="f"><label>Bet Token</label><input id="token" type="password" placeholder="cole o token" autocomplete="off"></div>
+    <div style="flex:0 0 110px"><label>Moeda</label>
+      <select id="currency"><option>BTC</option><option>ETH</option><option>LTC</option><option>DOGE</option><option>DASH</option><option>USDT</option><option>TRX</option><option>BNB</option><option>POL</option><option>PRDC</option></select></div>
+    <div style="flex:0 0 auto"><label>Transporte</label>
+      <select id="transport"><option value="direct">direto (CORS)</option><option value="proxy">proxy CORS</option></select></div>
+    <button id="btnTest" class="primary">Testar / ler saldo</button>
+    <button id="btnForget" class="ghost">Esquecer token</button>
+  </div>
+  <div class="hr"></div>
+  <div class="kpi">
+    <div><span class="small muted">Saldo na casa</span><b id="kBalance">—</b></div>
+    <div><span class="small muted">Latência</span><b id="kLatency">—</b></div>
+    <div><span class="small muted">Apostas</span><b id="kBets">0</b></div>
+    <div><span class="small muted">Volume apostado</span><b id="kWagered">0</b></div>
+    <div><span class="small muted">Resultado da sessão</span><b id="kPnl">0</b></div>
+    <div><span class="small muted">Geração</span><b id="kGen">0</b></div>
+    <div><span class="small muted">Melhor fitness</span><b id="kFit">0</b></div>
+  </div>
+  <p class="small muted" id="connMsg" style="margin:10px 0 0"></p>
+</section>
+
+<section>
+  <h2>2 · Multiplicador e vantagem da casa (aprendidos)</h2>
+  <p class="small muted" style="margin:8px 0 12px">
+    O multiplicador não é fixo: é <span class="mono">fator / chance</span>. Em live, o fator é <b>medido</b>
+    a cada aposta (<span class="mono">multiplicador × chance</span> devolvidos pela API). Em paper, você define o fator
+    (99 = 1% de vantagem da casa; 100 = jogo justo; &gt;100 = teste de sanidade para ver o agente aprender).
+  </p>
+  <div class="row">
+    <div style="flex:0 0 190px"><label>Fator de pagamento (paper)</label><input id="paperFactor" type="number" step="0.1" value="99"></div>
+    <div style="flex:1 1 220px"><label>Prior do aprendizado: <span id="priorVal">10</span> amostras</label>
+      <input id="priorN" type="range" min="2" max="60" step="1" value="10"></div>
+  </div>
+  <div class="kpi" style="margin-top:10px">
+    <div><span class="small muted">Fator em uso</span><b id="kFactor">99.00</b></div>
+    <div><span class="small muted">Vantagem da casa</span><b id="kHouse">1.00%</b></div>
+    <div><span class="small muted">Fator observado (live)</span><b id="kObsF">—</b></div>
+    <div><span class="small muted">EV por unidade (enxame)</span><b id="kEV">—</b></div>
+    <div><span class="small muted">IC 95% do EV</span><b id="kCI">—</b></div>
+    <div><span class="small muted">Controle (aleatório)</span><b id="kCtl">—</b></div>
+  </div>
+  <div id="verdict" class="verdict neutral">Aguardando apostas…</div>
+</section>
+
+<section>
+  <h2>3 · Mesa</h2>
+  <div style="margin:12px 0 6px" class="bar"><div class="zone" id="zone"></div><div class="mark" id="mark" style="left:50%"></div></div>
+  <div class="small muted" id="lastBet">aguardando…</div>
+</section>
+
+<section>
+  <h2>4 · Execução</h2>
+  <div class="row" style="margin-top:10px">
+    <button id="btnRun" class="primary">▶ Iniciar enxame</button>
+    <button id="btnStep" class="ghost">Passo</button>
+    <button id="btnPause" class="danger" disabled>■ Parar</button>
+    <div style="flex:1 1 170px"><label>Intervalo: <span id="tickVal">900</span> ms</label>
+      <input id="tickMs" type="range" min="0" max="2500" step="50" value="900"></div>
+    <div style="flex:0 0 120px"><label>Agentes</label><input id="agentCount" type="number" min="2" max="24" value="8"></div>
+    <div style="flex:0 0 150px"><label>Banca paper</label><input id="paperBank" type="number" min="100" max="1000000" step="100" value="10000"></div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="sw"><input type="checkbox" id="liveMode"> modo <b>live</b> (dinheiro real)</label>
+    <label class="sw"><input type="checkbox" id="championOnly" checked> só o campeão aposta em live</label>
+    <label class="sw"><input type="checkbox" id="evGuard" checked> pausar se EV for significativamente negativo</label>
+    <div style="flex:0 0 150px"><label>Stop-loss (obrig. em live)</label><input id="stopLoss" type="number" value="0" step="any"></div>
+    <div style="flex:0 0 150px"><label>Stop-win</label><input id="stopWin" type="number" value="0" step="any"></div>
+    <div style="flex:0 0 150px"><label>Aposta máx. (% saldo)</label><input id="maxFrac" type="number" value="2" step="0.5" min="0.1" max="10"></div>
+  </div>
+  <p class="small muted" style="margin:10px 0 0">
+    Em live, o stop-loss é obrigatório (valor positivo, na unidade da moeda). O agente 0 é o <b>Controle</b>:
+    aposta aleatoriamente e serve de régua — se o enxame não for melhor que ele, o “aprendizado” é ruído.
+  </p>
+</section>
+
+<section>
+  <h2>5 · Enxame</h2>
+  <div id="agents" style="margin-top:10px"></div>
+  <div class="row" style="margin-top:12px">
+    <button id="btnReset" class="ghost">Recriar enxame</button>
+    <button id="btnExport" class="ghost">Exportar estado</button>
+    <label style="flex:0 0 auto"><span class="small muted">Importar</span>
+      <input id="importFile" type="file" accept="application/json" style="padding:5px"></label>
+  </div>
+</section>
+
+<section>
+  <h2>6 · Aprendizado</h2>
+  <div class="row" style="margin-top:10px">
+    <div style="flex:1 1 220px"><label>Mutação: <span id="mutVal">0.12</span></label><input id="mutRate" type="range" min="0.01" max="0.5" step="0.01" value="0.12"></div>
+    <div style="flex:1 1 220px"><label>Pressão de seleção: <span id="selVal">0.40</span></label><input id="selRate" type="range" min="0.1" max="0.8" step="0.05" value="0.4"></div>
+    <div style="flex:0 0 190px"><label>Apostas por geração</label><input id="genEvery" type="number" min="10" max="2000" value="60"></div>
+  </div>
+  <div class="hr"></div>
+  <div class="grid2">
+    <div><h2>Genoma do campeão</h2><pre id="bestGenome">—</pre></div>
+    <div><h2>Diagnóstico da distribuição</h2>
+      <div class="kpi" style="margin-top:8px">
+        <div><span class="small muted">Média (últimos 400)</span><b id="dMean">49.50</b></div>
+        <div><span class="small muted">χ² (99 g.l.)</span><b id="dChi">0</b></div>
+        <div><span class="small muted">Leitura</span><b id="dDrift">neutro</b></div>
+      </div>
+      <p class="small muted" style="margin-top:8px">χ² ≈ 99 é o esperado num dado justo. Desvios em janelas curtas são ruído; o bandit só mantém um viés se o retorno realizado o confirmar.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>7 · Curvas</h2>
+  <div class="grid2" style="margin-top:10px">
+    <div><label>Banca relativa por agente (1.0 = início)</label><canvas id="equity" class="chart"></canvas></div>
+    <div><label>Histograma de rolls (50 faixas)</label><canvas id="hist" class="chart"></canvas></div>
+  </div>
+</section>
+
+<section>
+  <h2>8 · Log</h2>
+  <div id="log" style="margin-top:8px"></div>
+</section>
+
+<section>
+  <h2>9 · Verificador provably fair</h2>
+  <p class="small muted" style="margin:8px 0 10px">
+    Confere <span class="mono">SHA256(serverSeed)</span> contra o hash publicado e recalcula o roll com a fórmula usada neste painel
+    (SHA-512 de server+client+nonce). Confirme na documentação do site se a fórmula deles é idêntica antes de confiar no resultado.
+  </p>
+  <div class="row">
+    <div class="f"><label>Server seed</label><input id="vServer"></div>
+    <div class="f"><label>Client seed</label><input id="vClient"></div>
+    <div style="flex:0 0 110px"><label>Nonce</label><input id="vNonce" type="number" value="1"></div>
+    <div class="f"><label>Hash esperado</label><input id="vHash"></div>
+    <button id="btnVerify">Verificar</button>
+  </div>
+  <pre id="vOut">—</pre>
+</section>
+
+</main>
+
+<script>
+"use strict";
+
+/* ===== 0. Config e estado ===== */
+const CFG = {
+  endpoint:"https://api.paradice.in/api.php", proxyPrefix:"https://corsproxy.io/?",
+  token:"", currency:"BTC", transport:"direct",
+  tickMs:900, live:false, championOnly:true, evGuard:true,
+  stopLoss:0, stopWin:0, agentCount:8, paperBank:10000,
+  mutRate:.12, selRate:.40, genEvery:60, priorN:10,
+  paperFactor:99, maxBetFrac:.02
+};
+const S = {
+  running:false, agents:[], gen:0, bestFit:0, bestGenome:null,
+  bets:0, wagered:0, pnl:0, balance:null, latency:null,
+  rolls:[], seedBets:0, obsFactor:null, obsN:0,
+  ret:{n:0,mean:0,m2:0},      // retorno por unidade apostada (enxame sem controle)
+  ctl:{n:0,mean:0,m2:0},      // idem, agente de controle
+  errors:0, startBalance:null
+};
+const PALETTE = ["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee","#c084fc","#facc15"];
+const CHANCES = [2,5,10,20,35,50,65,80,90,95];
+const SIDES = ["ABOVE","BELOW"];
+const RULES = ["flat","martingale","anti","dalembert","kelly"];
+const ARMS = [];
+SIDES.forEach(side => CHANCES.forEach(chance => ARMS.push({
+  i:ARMS.length, side, chance, target: side==="ABOVE" ? 100-chance : chance
+})));
+const $ = id => document.getElementById(id);
+const clamp = (v,a,b) => Math.min(b,Math.max(a,v));
+const rnd = (a=1,b=0) => b + Math.random()*(a-b);
+const sleep = ms => new Promise(r => setTimeout(r,ms));
+const fmt = (n,d=2) => Number.isFinite(n) ? n.toLocaleString("pt-BR",{minimumFractionDigits:d,maximumFractionDigits:d}) : "—";
+const randn = () => { let u=0,v=0; while(!u)u=Math.random(); while(!v)v=Math.random(); return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v); };
+const pick = a => a[Math.floor(Math.random()*a.length)];
+function welford(w,x){ w.n++; const d=x-w.mean; w.mean+=d/w.n; w.m2+=d*(x-w.mean); }
+const wSE = w => w.n>1 ? Math.sqrt(w.m2/(w.n-1)/w.n) : Infinity;
+const minBet = () => CFG.live ? 1e-8 : 0.1;
+
+/* ===== 1. Hash ===== */
+const enc = new TextEncoder();
+async function digest(algo,str){
+  const buf = await crypto.subtle.digest(algo, enc.encode(str));
+  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+const sha512 = s => digest("SHA-512",s), sha256 = s => digest("SHA-256",s);
+
+/* ===== 2. Provably fair local (paper) ===== */
+const pf = {
+  serverSeed:"", serverSeedHash:"", clientSeed:"lab-"+Math.random().toString(36).slice(2,10), nonce:0,
+  async rotate(){
+    this.serverSeed = crypto.randomUUID ? crypto.randomUUID() : String(Math.random());
+    this.nonce = 0; this.serverSeedHash = await sha256(this.serverSeed);
+  },
+  async roll(){
+    if(!this.serverSeed || this.nonce>=1000) await this.rotate();
+    this.nonce++;
+    const h = await sha512(this.serverSeed + this.clientSeed + this.nonce);
+    return rollFromHash(h);
+  }
+};
+// 5 hex = 0..1048575; descarta valores >= 1e6 e usa o próximo bloco (sem viés de módulo)
+function rollFromHash(h){
+  for(let i=0;i+5<=h.length;i+=5){
+    const dec = parseInt(h.slice(i,i+5),16);
+    if(dec < 1e6) return +(dec/1e4).toFixed(2);
+  }
+  return 0;
+}
+
+/* ===== 3. Matemática do dice ===== */
+const dice = {
+  chance:(target,side) => side==="ABOVE" ? 100-target : target,
+  wins:(roll,target,side) => side==="ABOVE" ? roll>target : roll<target,
+  zone:(target,side) => side==="ABOVE" ? [target,100] : [0,target]
+};
+// Fator de pagamento em uso: medido (live) ou configurado (paper). Multiplicador = fator / chance.
+function currentFactor(){
+  if(CFG.live && CFG.token && S.obsN>=3) return S.obsFactor;
+  return CFG.paperFactor;
+}
+const multFor = chance => currentFactor()/chance;
+
+/* ===== 4. GraphQL ===== */
+async function gql(query,variables){
+  const url = CFG.transport==="proxy" ? CFG.proxyPrefix+encodeURIComponent(CFG.endpoint) : CFG.endpoint;
+  const t0 = performance.now();
+  const res = await fetch(url,{
+    method:"POST", credentials:"omit",
+    headers:{"Content-Type":"application/json","Accept":"application/json","Accept-Language":"EN",
+      ...(CFG.token ? {"X-Access-Token":CFG.token} : {})},
+    body:JSON.stringify({query,variables})
+  });
+  S.latency = Math.round(performance.now()-t0);
+  const txt = await res.text(); let json;
+  try{ json = JSON.parse(txt); }catch{ throw new Error("resposta não-JSON: "+txt.slice(0,120)); }
+  if(json.errors?.length) throw new Error(json.errors[0].message || "erro GraphQL");
+  if(!res.ok) throw new Error("HTTP "+res.status);
+  return json.data;
+}
+const Q_ME = `query { me { id login wallets { currency balance } } }`;
+const M_ROLL = `mutation rollDice($number: Float!, $betAmount: Float!, $side: RollSideEnum!, $currency: CurrencyEnum!) {
+  rollDice(number:$number, betAmount:$betAmount, side:$side, currency:$currency) {
+    id roll number rollSide win betAmount winAmount multiplier chance game
+    serverSeedHashed clientSeed
+    user { id login wallets { currency balance } }
+  }
+}`;
+async function apiBalance(){
+  const d = await gql(Q_ME);
+  const w = d?.me?.wallets?.find(w=>w.currency===CFG.currency);
+  S.balance = w ? +w.balance : null;
+  return {login:d?.me?.login, balance:S.balance};
+}
+async function apiBet(amount,target,side){
+  const d = await gql(M_ROLL,{number:+target.toFixed(2),betAmount:+amount.toFixed(8),side,currency:CFG.currency});
+  const b = d.rollDice;
+  const w = b.user?.wallets?.find(w=>w.currency===CFG.currency);
+  if(w) S.balance = +w.balance;
+  const mult = +b.multiplier, bet = +b.betAmount;
+  const chance = dice.chance(+b.number, b.rollSide);
+  // aprende o fator real de pagamento a partir da resposta da casa
+  const f = mult*chance;
+  if(Number.isFinite(f) && f>50 && f<150){
+    S.obsN++; S.obsFactor = S.obsFactor==null ? f : S.obsFactor*0.95 + f*0.05;
+  }
+  const win = !!b.win;
+  return {roll:+b.roll, target:+b.number, side:b.rollSide, win, bet, mult,
+          profit: win ? +(bet*(mult-1)).toFixed(8) : -bet, live:true};
+}
+async function paperBet(amount,target,side){
+  const roll = await pf.roll();
+  const chance = dice.chance(target,side);
+  const mult = multFor(chance);
+  const win = dice.wins(roll,target,side);
+  return {roll,target,side,win,bet:amount,mult,profit: win ? amount*(mult-1) : -amount, live:false};
+}
+
+/* ===== 5. Genoma ===== */
+function randomGenome(){
+  const a = Math.floor(rnd(CHANCES.length)), b = Math.min(CHANCES.length-1, a+Math.floor(rnd(5)));
+  return {
+    sideBias:rnd(1), chanceMin:CHANCES[a], chanceMax:CHANCES[b],
+    stakeFrac:+rnd(.01,.0005).toFixed(5), rule:pick(RULES),
+    maxStreak:2+Math.floor(rnd(4)), explore:+rnd(.2,.03).toFixed(3), driftWeight:+rnd(.02,0).toFixed(4)
+  };
+}
+function mutate(g){
+  const m = CFG.mutRate, h = JSON.parse(JSON.stringify(g));
+  if(Math.random()<m) h.sideBias = clamp(h.sideBias+randn()*.2,0,1);
+  if(Math.random()<m){ const i=clamp(CHANCES.indexOf(h.chanceMin)+Math.round(randn()),0,CHANCES.length-1); h.chanceMin=CHANCES[i]; }
+  if(Math.random()<m){ const i=clamp(CHANCES.indexOf(h.chanceMax)+Math.round(randn()),0,CHANCES.length-1); h.chanceMax=CHANCES[i]; }
+  if(h.chanceMax<h.chanceMin) [h.chanceMin,h.chanceMax]=[h.chanceMax,h.chanceMin];
+  if(Math.random()<m) h.stakeFrac = +clamp(h.stakeFrac*Math.exp(randn()*.35),.0003,.02).toFixed(5);
+  if(Math.random()<m*.5) h.rule = pick(RULES);
+  if(Math.random()<m) h.maxStreak = clamp(h.maxStreak+Math.round(randn()),1,6);
+  if(Math.random()<m) h.explore = +clamp(h.explore+randn()*.04,.01,.35).toFixed(3);
+  if(Math.random()<m) h.driftWeight = +clamp(h.driftWeight+randn()*.005,0,.03).toFixed(4);
+  return h;
+}
+
+/* ===== 6. Agente ===== */
+class Agent{
+  constructor(id,genome,bank,control=false){
+    this.id=id; this.g=genome; this.control=control;
+    this.name = control ? "Controle" : "A"+id;
+    this.color = control ? "#8b98ab" : PALETTE[id%PALETTE.length];
+    this.start=bank; this.bank=bank; this.peak=bank; this.maxDD=0;
+    this.bets=0; this.wagered=0; this.winStreak=0; this.lossStreak=0; this.unit=0;
+    this.arms = ARMS.map(()=>({n:0,sum:0,sq:0}));
+    this.hist=[1]; this.dead=false; this.gov=false; this.lastArm=null; this.born=S.gen;
+  }
+  get fit(){ return this.bank>0 ? Math.log(this.bank/this.start) - .5*this.maxDD : -5; }
+  // posterior do retorno por unidade apostada de um braço
+  post(i){
+    const arm = ARMS[i], s = this.arms[i], n0 = CFG.priorN;
+    const F = currentFactor(), p = arm.chance/100, m = F/arm.chance;
+    const mu0 = p*m - 1;                               // EV teórico dado o fator
+    const pv = Math.max(1e-6, p*(m-1)**2 + (1-p) - mu0*mu0);
+    const mean = (n0*mu0 + s.sum)/(n0+s.n);
+    const sv = s.n>1 ? Math.max(1e-6, s.sq/s.n - (s.sum/s.n)**2) : pv;
+    const v = (n0*pv + s.n*sv)/(n0+s.n);
+    return {mean, var:v, se:Math.sqrt(v/(n0+s.n))};
+  }
+  driftBonus(arm){
+    const w = S.rolls.slice(-400); if(w.length<100) return 0;
+    const [lo,hi] = dice.zone(arm.target,arm.side);
+    const obs = w.filter(r=>r>=lo && r<=hi).length/w.length;
+    return (arm.chance/100) - obs;                      // região sub-representada → bônus
+  }
+  chooseArm(){
+    const g=this.g, allowed = ARMS.filter(a=>a.chance>=g.chanceMin && a.chance<=g.chanceMax);
+    const pool = allowed.length ? allowed : ARMS;
+    if(this.control || Math.random()<g.explore) return pick(pool);
+    let best=-Infinity, arm=pool[0];
+    for(const a of pool){
+      const p = this.post(a.i);
+      const s = p.mean + p.se*randn()                   // Thompson sampling
+              + g.driftWeight*this.driftBonus(a)
+              + (a.side==="ABOVE"?1:-1)*(g.sideBias-.5)*.002;
+      if(s>best){best=s;arm=a;}
+    }
+    return arm;
+  }
+  stake(arm,bankRef){
+    const g=this.g; let base = bankRef*g.stakeFrac, st = base;
+    switch(g.rule){
+      case "martingale": st = base*Math.pow(2,Math.min(this.lossStreak,g.maxStreak)); break;
+      case "anti":       st = base*Math.pow(1.5,Math.min(this.winStreak,g.maxStreak)); break;
+      case "dalembert":  st = base*(1+.5*Math.min(this.unit,g.maxStreak*2)); break;
+      case "kelly": {
+        const p = this.post(arm.i), e = p.mean - p.se;     // limite inferior do EV
+        st = e>0 ? clamp(.5*e/p.var,0,g.stakeFrac*3)*bankRef : base*.1;
+        break; }
+    }
+    // governador de risco: se nenhum braço tem EV plausivelmente positivo, aposta mínima-ish
+    if(!this.control && this.bets>=300){
+      let ub=-Infinity; for(const a of ARMS){ const p=this.post(a.i); ub=Math.max(ub,p.mean+2*p.se); }
+      this.gov = ub<0;
+      if(this.gov) st *= .25;
+    }
+    return clamp(st, minBet(), Math.max(minBet(), bankRef*CFG.maxBetFrac));
+  }
+  learn(arm,res){
+    const r = res.profit/res.bet, s = this.arms[arm.i];
+    s.n++; s.sum+=r; s.sq+=r*r;
+    this.bank += res.profit; this.bets++; this.wagered += res.bet;
+    if(res.win){ this.winStreak++; this.lossStreak=0; this.unit=Math.max(0,this.unit-1); }
+    else{ this.lossStreak++; this.winStreak=0; this.unit++; }
+    this.peak = Math.max(this.peak,this.bank);
+    this.maxDD = Math.max(this.maxDD, 1-this.bank/this.peak);
+    if(this.bets%5===0){ this.hist.push(this.bank/this.start); if(this.hist.length>300) this.hist.shift(); }
+    if(this.bank < this.start*.4) this.dead = true;
+  }
+  toJSON(){ return {id:this.id,g:this.g,control:this.control,start:this.start,bank:this.bank,peak:this.peak,maxDD:this.maxDD,
+    bets:this.bets,wagered:this.wagered,arms:this.arms,hist:this.hist,dead:this.dead,born:this.born}; }
+  static from(o){ const a=new Agent(o.id,o.g,o.start,o.control); Object.assign(a,o); return a; }
+}
+
+/* ===== 7. Enxame / evolução ===== */
+function buildSwarm(){
+  const n = clamp(CFG.agentCount,2,24);
+  S.agents = [new Agent(0,randomGenome(),CFG.paperBank,true)];
+  for(let i=1;i<n;i++) S.agents.push(new Agent(i,randomGenome(),CFG.paperBank));
+  S.gen=0; S.bestFit=0; S.bestGenome=null; S.bets=0; S.wagered=0; S.pnl=0; S.rolls=[]; S.seedBets=0;
+  S.ret={n:0,mean:0,m2:0}; S.ctl={n:0,mean:0,m2:0}; S.startBalance=null; S.errors=0;
+  $("log").innerHTML="";
+}
+const champion = () => S.agents.filter(a=>!a.dead && !a.control).sort((x,y)=>y.fit-x.fit)[0];
+
+function evolve(){
+  const pop = S.agents.filter(a=>!a.control);
+  pop.sort((x,y)=>y.fit-x.fit);
+  const k = Math.max(1, Math.floor(pop.length*(1-CFG.selRate)));
+  const elite = pop.slice(0,k), loser = pop.slice(k);
+  for(const a of loser){
+    const p = pick(elite);
+    a.g = mutate(p.g);
+    // herda conhecimento do pai (arms com peso reduzido) e recomeça a banca
+    a.arms = p.arms.map(s=>({n:Math.floor(s.n/2),sum:s.sum/2,sq:s.sq/2}));
+    a.bank=a.start; a.peak=a.start; a.maxDD=0; a.hist=[1]; a.dead=false; a.bets=0; a.wagered=0;
+    a.winStreak=a.lossStreak=a.unit=0; a.born=S.gen+1;
+  }
+  S.dead = 0;
+  for(const a of pop) if(a.dead) a.dead=false;
+  S.gen++;
+  const b = pop[0];
+  if(b){ S.bestFit=b.fit; S.bestGenome={...b.g, agente:b.name, apostas:b.bets, banca:+b.bank.toFixed(4)}; }
+  logLine(`geração ${S.gen}: campeão ${b?.name} fitness ${fmt(b?.fit??0,3)}`, "");
+}
+
+/* ===== 8. Loop ===== */
+function logLine(t,c){ const d=document.createElement("div"); d.className=c; d.textContent=t; const L=$("log"); L.prepend(d); while(L.children.length>150) L.lastChild.remove(); }
+
+async function betOnce(agent, live){
+  const arm = agent.chooseArm();
+  const bankRef = live ? (S.balance ?? 0) : agent.bank;
+  const amt = agent.stake(arm,bankRef);
+  if(bankRef < minBet()){ agent.dead=true; return null; }
+  const res = live ? await apiBet(amt,arm.target,arm.side) : await paperBet(amt,arm.target,arm.side);
+  agent.lastArm = arm;
+  agent.learn(arm,res);
+  const r = res.profit/res.bet;
+  welford(agent.control ? S.ctl : S.ret, r);
+  S.bets++; S.wagered += res.bet; S.pnl += res.profit; S.seedBets++;
+  S.rolls.push(res.roll); if(S.rolls.length>2000) S.rolls.shift();
+  showBet(agent,arm,res);
+  logLine(`${agent.name} ${res.side==="ABOVE"?">":"<"}${res.target} ch${fmt(dice.chance(res.target,res.side),0)}% x${fmt(res.mult,2)} aposta ${fmt(res.bet,live?8:2,)} roll ${fmt(res.roll)} → ${res.win?"+":""}${fmt(res.profit,live?8:2)}`, res.win?"w":"l");
+  return res;
+}
+
+async function tick(){
+  const live = CFG.live && !!CFG.token;
+  let actors;
+  if(live && CFG.championOnly){ const c=champion(); actors = c?[c]:[]; }
+  else actors = S.agents.filter(a=>!a.dead && !(live && a.control));
+  for(const a of actors){
+    if(!S.running && !tick.manual) break;
+    await betOnce(a,live);
+  }
+  if(S.seedBets >= CFG.genEvery){ S.seedBets=0; evolve(); }
+  checkStops(live);
+}
+
+function checkStops(live){
+  const sl = Math.abs(CFG.stopLoss), sw = Math.abs(CFG.stopWin);
+  const pnl = live && S.startBalance!=null && S.balance!=null ? S.balance - S.startBalance : S.pnl;
+  if(sl && pnl <= -sl) halt(`stop-loss atingido (${fmt(pnl,6)})`);
+  else if(sw && pnl >= sw) halt(`stop-win atingido (${fmt(pnl,6)})`);
+  else if(CFG.evGuard && S.ret.n>=500){
+    const se = wSE(S.ret);
+    if(S.ret.mean + 2.5*se < 0 && live) halt("EV do enxame significativamente negativo — pausado pela trava de segurança");
+  }
+}
+function halt(msg){ if(S.running){ S.running=false; logLine("■ "+msg,"l"); $("connMsg").textContent=msg; setRunUI(); } }
+
+async function loop(){
+  while(S.running){
+    try{ await tick(); S.errors=0; }
+    catch(e){
+      S.errors++; logLine("erro: "+e.message,"l"); $("connMsg").textContent = "Erro: "+e.message;
+      if(S.errors>=3){ halt("3 erros seguidos: "+e.message); break; }
+      await sleep(1500*S.errors);
+    }
+    render();
+    await sleep(CFG.live ? Math.max(CFG.tickMs,400) : CFG.tickMs);
+  }
+}
+
+/* ===== 9. Interface ===== */
+function readCfg(){
+  CFG.endpoint=$("endpoint").value.trim(); CFG.token=$("token").value.trim();
+  CFG.currency=$("currency").value; CFG.transport=$("transport").value;
+  CFG.tickMs=+$("tickMs").value; CFG.live=$("liveMode").checked; CFG.championOnly=$("championOnly").checked;
+  CFG.evGuard=$("evGuard").checked; CFG.stopLoss=+$("stopLoss").value||0; CFG.stopWin=+$("stopWin").value||0;
+  CFG.agentCount=+$("agentCount").value||8; CFG.paperBank=+$("paperBank").value||10000;
+  CFG.mutRate=+$("mutRate").value; CFG.selRate=+$("selRate").value; CFG.genEvery=+$("genEvery").value||60;
+  CFG.priorN=+$("priorN").value; CFG.paperFactor=+$("paperFactor").value||99;
+  CFG.maxBetFrac = clamp((+$("maxFrac").value||2)/100,.001,.10);
+  $("tickVal").textContent=CFG.tickMs; $("mutVal").textContent=CFG.mutRate.toFixed(2);
+  $("selVal").textContent=CFG.selRate.toFixed(2); $("priorVal").textContent=CFG.priorN;
+}
+function setRunUI(){
+  const live = CFG.live && !!CFG.token;
+  $("runPill").textContent = S.running ? "rodando" : "parado"; $("runPill").className = "pill"+(S.running?" on":"");
+  $("modePill").textContent = live ? "live" : "paper"; $("modePill").className = "pill "+(live?"live":"paper");
+  $("connPill").textContent = CFG.token ? (S.balance!=null?"conectado":"token") : "offline";
+  $("connPill").className = "pill"+(S.balance!=null?" on":"");
+  $("btnRun").disabled=S.running; $("btnPause").disabled=!S.running;
+}
+function showBet(agent,arm,res){
+  const [lo,hi]=dice.zone(res.target,res.side);
+  const z=$("zone"); z.style.left=lo+"%"; z.style.width=(hi-lo)+"%";
+  const m=$("mark"); m.style.left=clamp(res.roll,0,100)+"%"; m.className="mark "+(res.win?"win":"lose");
+  $("lastBet").textContent = `${agent.name}: ${res.side} ${res.target} · chance ${fmt(dice.chance(res.target,res.side),0)}% · x${fmt(res.mult,3)} · roll ${fmt(res.roll)} · ${res.win?"ganhou":"perdeu"}`;
+}
+function ci(w){ const se=wSE(w); return Number.isFinite(se) ? [w.mean-1.96*se, w.mean+1.96*se] : null; }
+
+function render(){
+  setRunUI();
+  const live = CFG.live && !!CFG.token, dec = live?8:2;
+  $("kBalance").textContent = S.balance!=null ? fmt(S.balance,8) : "—";
+  $("kLatency").textContent = S.latency!=null ? S.latency+" ms" : "—";
+  $("kBets").textContent = S.bets; $("kWagered").textContent = fmt(S.wagered,dec);
+  $("kPnl").textContent = fmt(S.pnl,dec); $("kPnl").style.color = S.pnl>=0?"var(--win)":"var(--lose)";
+  $("kGen").textContent = S.gen; $("kFit").textContent = fmt(S.bestFit,3);
+  const F = currentFactor();
+  $("kFactor").textContent = fmt(F,2); $("kHouse").textContent = fmt(100-F,2)+"%";
+  $("kObsF").textContent = S.obsFactor!=null ? fmt(S.obsFactor,3) : "—";
+  const c = ci(S.ret);
+  $("kEV").textContent = S.ret.n>1 ? fmt(S.ret.mean*100,3)+"%" : "—";
+  $("kCI").textContent = c ? `${fmt(c[0]*100,2)}% … ${fmt(c[1]*100,2)}%` : "—";
+  $("kCtl").textContent = S.ctl.n>1 ? fmt(S.ctl.mean*100,3)+"%" : "—";
+  const v=$("verdict");
+  if(!c || S.ret.n<200){ v.className="verdict neutral"; v.textContent=`Coletando amostras (${S.ret.n}/200)…`; }
+  else if(c[1]<0){ v.className="verdict bad"; v.textContent="O retorno do enxame é negativo com 95% de confiança: nenhum braço aprendido supera a vantagem da casa. Mais apostas só aumentam a perda esperada."; }
+  else if(c[0]>0){ v.className="verdict ok"; v.textContent="Retorno positivo com 95% de confiança. Em live, desconfie: confirme o fator de pagamento real e com o controle antes de aumentar stake."; }
+  else { v.className="verdict neutral"; v.textContent="O intervalo de confiança inclui zero: ainda não dá para distinguir lucro de sorte. Compare com o Controle."; }
+  renderAgents(); drawEquity(); drawHist(); diag();
+  const ch=champion();
+  if(ch) $("bestGenome").textContent = JSON.stringify({agente:ch.name,fitness:+ch.fit.toFixed(4),...ch.g},null,1);
+}
+function renderAgents(){
+  $("agents").innerHTML = S.agents.map(a=>{
+    const arms = ARMS.map(x=>{
+      const p=a.post(x.i), v=clamp(p.mean/.03,-1,1);
+      const col = v>=0 ? `rgba(49,214,138,${.15+v*.85})` : `rgba(239,92,120,${.15-v*.85})`;
+      return `<div class="arm" title="${x.side} ch${x.chance}% EV ${(p.mean*100).toFixed(2)}% n=${a.arms[x.i].n}" style="background:${col}"></div>`;
+    }).join("");
+    return `<div class="agent ${a.dead?"dead":""}" style="--c:${a.color}">
+      <h3><span>${a.name}${a.control?" · baseline":""}</span><span class="mono">${fmt(a.bank,CFG.live?6:2)}</span></h3>
+      <div class="g"><span>regra <b>${a.control?"aleatório":a.g.rule}</b></span><span>stake <b>${(a.g.stakeFrac*100).toFixed(2)}%</b></span>
+        <span>chance <b>${a.g.chanceMin}–${a.g.chanceMax}%</b></span><span>apostas <b>${a.bets}</b></span>
+        <span>fitness <b>${fmt(a.fit,3)}</b></span><span>drawdown <b>${fmt(a.maxDD*100,1)}%</b></span></div>
+      <div class="arms">${arms}</div>
+      <canvas data-id="${a.id}" width="260" height="34"></canvas>
+      <div style="margin-top:6px">${a.gov?'<span class="tag">governador: EV≤0</span>':""}${a.dead?'<span class="tag">quebrado</span>':""}</div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll("#agents canvas").forEach(cv=>{
+    const a=S.agents.find(x=>x.id==cv.dataset.id); if(!a) return;
+    const ctx=cv.getContext("2d"), h=a.hist, mn=Math.min(...h,1), mx=Math.max(...h,1);
+    ctx.clearRect(0,0,cv.width,cv.height); ctx.strokeStyle=a.color; ctx.beginPath();
+    h.forEach((y,i)=>{ const px=i/Math.max(1,h.length-1)*cv.width, py=cv.height-2-(y-mn)/((mx-mn)||1)*(cv.height-4); i?ctx.lineTo(px,py):ctx.moveTo(px,py); });
+    ctx.stroke();
+  });
+}
+function sizeCanvas(cv){ const r=cv.getBoundingClientRect(); const d=window.devicePixelRatio||1; cv.width=r.width*d; cv.height=r.height*d; return cv.getContext("2d"); }
+function drawEquity(){
+  const cv=$("equity"), ctx=sizeCanvas(cv), W=cv.width, H=cv.height;
+  ctx.clearRect(0,0,W,H);
+  let mn=1,mx=1; S.agents.forEach(a=>a.hist.forEach(y=>{mn=Math.min(mn,y);mx=Math.max(mx,y);}));
+  const pad=(mx-mn)*.1||.05; mn-=pad; mx+=pad;
+  ctx.strokeStyle="#26303f"; ctx.beginPath(); const y1=H-(1-mn)/(mx-mn)*H; ctx.moveTo(0,y1); ctx.lineTo(W,y1); ctx.stroke();
+  S.agents.forEach(a=>{ ctx.strokeStyle=a.color; ctx.lineWidth=a.control?1:1.6; ctx.setLineDash(a.control?[4,4]:[]); ctx.beginPath();
+    a.hist.forEach((y,i)=>{ const px=i/Math.max(1,a.hist.length-1)*W, py=H-(y-mn)/(mx-mn)*H; i?ctx.lineTo(px,py):ctx.moveTo(px,py); }); ctx.stroke(); });
+  ctx.setLineDash([]);
+}
+function drawHist(){
+  const cv=$("hist"), ctx=sizeCanvas(cv), W=cv.width, H=cv.height; ctx.clearRect(0,0,W,H);
+  const bins=new Array(50).fill(0); S.rolls.slice(-1000).forEach(r=>bins[Math.min(49,Math.floor(r/2))]++);
+  const mx=Math.max(1,...bins), exp=S.rolls.slice(-1000).length/50;
+  ctx.fillStyle="#4ceccd"; bins.forEach((b,i)=>{ const h=b/mx*(H-4); ctx.fillRect(i*W/50+1,H-h,W/50-2,h); });
+  ctx.strokeStyle="#f0b23c"; ctx.beginPath(); const ey=H-exp/mx*(H-4); ctx.moveTo(0,ey); ctx.lineTo(W,ey); ctx.stroke();
+}
+function diag(){
+  const w=S.rolls.slice(-400); if(w.length<50) return;
+  const mean=w.reduce((a,b)=>a+b,0)/w.length; const bins=new Array(100).fill(0); w.forEach(r=>bins[Math.min(99,Math.floor(r))]++);
+  const e=w.length/100, chi=bins.reduce((s,o)=>s+(o-e)**2/e,0);
+  $("dMean").textContent=fmt(mean,2); $("dChi").textContent=fmt(chi,1);
+  $("dDrift").textContent = chi>135 ? "ruído alto" : chi<70 ? "muito uniforme" : "neutro";
+}
+
+/* ===== 10. Eventos ===== */
+async function start(){
+  readCfg();
+  const live = CFG.live && !!CFG.token;
+  if(CFG.live && !CFG.token){ alert("Modo live exige Bet Token."); return; }
+  if(live){
+    if(!CFG.stopLoss){ alert("Em live o stop-loss é obrigatório (valor > 0, na unidade da moeda)."); return; }
+    if(!confirm(`Modo LIVE em ${CFG.currency}: apostas reais, vantagem da casa esperada contra você. Stop-loss ${CFG.stopLoss}. Continuar?`)) return;
+    try{ await apiBalance(); S.startBalance=S.balance; }catch(e){ $("connMsg").textContent="Erro: "+e.message; return; }
+  }
+  if(!S.agents.length) buildSwarm();
+  S.running=true; setRunUI(); loop();
+}
+$("btnRun").onclick = start;
+$("btnPause").onclick = () => { S.running=false; setRunUI(); };
+$("btnStep").onclick = async () => { readCfg(); if(!S.agents.length) buildSwarm(); tick.manual=true;
+  try{ await tick(); }catch(e){ $("connMsg").textContent="Erro: "+e.message; } tick.manual=false; render(); };
+$("btnReset").onclick = () => { readCfg(); buildSwarm(); render(); };
+$("btnTest").onclick = async () => {
+  readCfg(); if(!CFG.token){ $("connMsg").textContent="Cole o Bet Token primeiro."; return; }
+  try{ const r=await apiBalance(); $("connMsg").textContent=`Conectado como ${r.login}. Saldo ${CFG.currency}: ${r.balance}`; }
+  catch(e){ $("connMsg").textContent="Falha: "+e.message+" (tente o transporte 'proxy CORS')"; }
+  render();
+};
+$("btnForget").onclick = () => { $("token").value=""; CFG.token=""; S.balance=null; render(); };
+document.querySelectorAll("input,select").forEach(el=>el.addEventListener("input",readCfg));
+$("btnExport").onclick = () => {
+  const blob=new Blob([JSON.stringify({gen:S.gen,agents:S.agents,ret:S.ret,ctl:S.ctl},null,1)],{type:"application/json"});
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="dice-lab-estado.json"; a.click();
+};
+$("importFile").onchange = async e => {
+  const f=e.target.files[0]; if(!f) return;
+  try{ const o=JSON.parse(await f.text()); S.agents=o.agents.map(Agent.from); S.gen=o.gen||0; S.ret=o.ret||S.ret; S.ctl=o.ctl||S.ctl; render(); }
+  catch(err){ $("connMsg").textContent="Arquivo inválido: "+err.message; }
+};
+$("btnVerify").onclick = async () => {
+  const ss=$("vServer").value.trim(), cs=$("vClient").value.trim(), n=$("vNonce").value, exp=$("vHash").value.trim().toLowerCase();
+  const h=await sha256(ss), r=await sha512(ss+cs+n), v=rollFromHash(r);
+  $("vOut").textContent=`SHA256(server seed): ${h}\n${exp?(h===exp?"✔ confere com o hash informado":"✘ NÃO confere"):"(sem hash para comparar)"}\nroll recalculado: ${v.toFixed(2)}`;
+};
+
+readCfg(); buildSwarm(); render();
+window.addEventListener("resize",()=>{ drawEquity(); drawHist(); });
+</script>
+</body>
+</html>
