@@ -96,7 +96,7 @@ pre{background:#0c1119;border:1px solid var(--line);border-radius:9px;padding:9p
     <div style="flex:0 0 110px"><label>Moeda</label>
       <select id="currency"><option>BTC</option><option>ETH</option><option>LTC</option><option>DOGE</option><option>DASH</option><option>USDT</option><option>TRX</option><option>BNB</option><option>POL</option><option>PRDC</option></select></div>
     <div style="flex:0 0 auto"><label>Transporte</label>
-      <select id="transport"><option value="direct">direto (CORS)</option><option value="proxy">proxy CORS</option></select></div>
+      <select id="transport"><option value="own">servidor próprio (recomendado)</option><option value="direct">direto (CORS)</option><option value="proxy">proxy público</option></select></div>
     <button id="btnTest" class="primary">Testar / ler saldo</button>
     <button id="btnForget" class="ghost">Esquecer token</button>
   </div>
@@ -236,7 +236,7 @@ pre{background:#0c1119;border:1px solid var(--line);border-radius:9px;padding:9p
 /* ===== 0. Config e estado ===== */
 const CFG = {
   endpoint:"https://api.paradice.in/api.php", proxyPrefix:"https://corsproxy.io/?",
-  token:"", currency:"BTC", transport:"direct",
+  token:"", currency:"BTC", transport:"own",
   tickMs:900, live:false, championOnly:true, evGuard:true,
   stopLoss:0, stopWin:0, agentCount:8, paperBank:10000,
   mutRate:.12, selRate:.40, genEvery:60, priorN:10,
@@ -315,7 +315,7 @@ const multFor = chance => currentFactor()/chance;
 
 /* ===== 4. GraphQL ===== */
 async function gql(query,variables){
-  const url = CFG.transport==="proxy" ? CFG.proxyPrefix+encodeURIComponent(CFG.endpoint) : CFG.endpoint;
+  const url = CFG.transport==="own" ? "/api" : CFG.transport==="proxy" ? CFG.proxyPrefix+encodeURIComponent(CFG.endpoint) : CFG.endpoint;
   const t0 = performance.now();
   const res = await fetch(url,{
     method:"POST", credentials:"omit",
@@ -324,7 +324,7 @@ async function gql(query,variables){
     body:JSON.stringify({query,variables})
   });
   S.latency = Math.round(performance.now()-t0);
-  const txt = await res.text(); let json;
+  const txt = await res.text(); S.lastRaw = txt.slice(0,600); let json;
   try{ json = JSON.parse(txt); }catch{ throw new Error("resposta não-JSON: "+txt.slice(0,120)); }
   if(json.errors?.length) throw new Error(json.errors[0].message || "erro GraphQL");
   if(!res.ok) throw new Error("HTTP "+res.status);
@@ -340,7 +340,9 @@ const M_ROLL = `mutation rollDice($number: Float!, $betAmount: Float!, $side: Ro
 }`;
 async function apiBalance(){
   const d = await gql(Q_ME);
-  const w = d?.me?.wallets?.find(w=>w.currency===CFG.currency);
+  if(!d?.me) throw new Error("a API respondeu, mas sem os dados da conta (token inválido, expirado ou sem permissão?). Resposta crua: "+S.lastRaw);
+  const w = d.me.wallets?.find(w=>String(w.currency).toUpperCase()===CFG.currency);
+  if(!w) throw new Error("conta encontrada ("+d.me.login+"), mas sem carteira "+CFG.currency+". Moedas disponíveis: "+(d.me.wallets||[]).map(x=>x.currency).join(", "));
   S.balance = w ? +w.balance : null;
   return {login:d?.me?.login, balance:S.balance};
 }
@@ -444,8 +446,9 @@ class Agent{
         const p = this.post(arm.i), e = p.mean - p.se;     // limite inferior do EV
         st = e>0 ? clamp(.5*e/p.var,0,g.stakeFrac*3)*bankRef : base*.1;
         break; }
-    }
-    // governador de risco: se nenhum braço tem EV plausivelmente positivo, aposta mínima-ish
+  }
+
+  // governador de risco: se nenhum braço tem EV plausivelmente positivo, aposta mínima-ish
     if(!this.control && this.bets>=300){
       let ub=-Infinity; for(const a of ARMS){ const p=this.post(a.i); ub=Math.max(ub,p.mean+2*p.se); }
       this.gov = ub<0;
@@ -684,7 +687,7 @@ $("btnReset").onclick = () => { readCfg(); buildSwarm(); render(); };
 $("btnTest").onclick = async () => {
   readCfg(); if(!CFG.token){ $("connMsg").textContent="Cole o Bet Token primeiro."; return; }
   try{ const r=await apiBalance(); $("connMsg").textContent=`Conectado como ${r.login}. Saldo ${CFG.currency}: ${r.balance}`; }
-  catch(e){ $("connMsg").textContent="Falha: "+e.message+" (tente o transporte 'proxy CORS')"; }
+  catch(e){ $("connMsg").textContent="Falha: "+e.message+" (use o transporte 'servidor próprio')"; }
   render();
 };
 $("btnForget").onclick = () => { $("token").value=""; CFG.token=""; S.balance=null; render(); };
