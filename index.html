@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paradice Dice Lab v3 — Autônomo</title>
+<style>
+:root{--bg:#0e1116;--bg2:#151a22;--bg3:#1b2230;--line:#26303f;--txt:#e8edf5;--mut:#8b98ab;--acc:#4ceccd;--acc2:#8970e5;--win:#31d68a;--lose:#ef5c78;--warn:#f0b23c;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1,h2,h3{margin:0;font-weight:650} h1{font-size:17px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.13em;color:var(--mut)}
+a{color:var(--acc)} code,pre,.mono{font-family:var(--mono)}
+header{position:sticky;top:0;z-index:20;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:11px 16px;background:#12161d;border-bottom:1px solid var(--line)}
+.logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--acc),var(--acc2))}
+.pill{font-size:11px;font-weight:700;padding:4px 9px;border-radius:99px;border:1px solid var(--line);color:var(--mut);text-transform:uppercase}
+.pill.on{color:#062b23;background:var(--acc);border-color:var(--acc)}
+.pill.live{color:#2b0d12;background:var(--lose);border-color:var(--lose)}
+.pill.paper{color:#221a05;background:var(--warn);border-color:var(--warn)}
+main{max-width:1180px;margin:0 auto;padding:16px;display:grid;gap:14px}
+section{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:820px){.grid2{grid-template-columns:1fr}}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+label{display:block;font-size:11px;color:var(--mut);margin-bottom:4px;text-transform:uppercase;letter-spacing:.08em}
+input,button{font:inherit;color:var(--txt);background:var(--bg3);border:1px solid var(--line);border-radius:9px;padding:9px 11px;outline:none}
+input:focus{border-color:var(--acc2)}
+button{cursor:pointer} button:disabled{opacity:.4;cursor:not-allowed}
+button.primary{background:linear-gradient(135deg,var(--acc),#37c3ab);color:#05231d;font-weight:750;border:0}
+button.danger{background:linear-gradient(135deg,var(--lose),#c94059);color:#2b0d12;font-weight:750;border:0}
+button.ghost{background:transparent}
+.f{flex:1 1 240px;min-width:130px}
+.muted{color:var(--mut)} .small{font-size:12px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:9px}
+.kpi>div{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.kpi b{display:block;font:650 15px/1.2 var(--mono);margin-top:3px;word-break:break-word}
+.bar{position:relative;height:46px;border-radius:10px;overflow:hidden;background:#1d2532;border:1px solid var(--line)}
+.zone{position:absolute;top:0;bottom:0;background:rgba(76,236,205,.16);border-left:1px solid rgba(76,236,205,.5);border-right:1px solid rgba(76,236,205,.5)}
+.mark{position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 12px #fff;transition:left .25s}
+.mark.win{background:var(--win);box-shadow:0 0 14px var(--win)} .mark.lose{background:var(--lose);box-shadow:0 0 14px var(--lose)}
+#agents{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:11px}
+.agent{background:var(--bg3);border:1px solid var(--line);border-radius:12px;padding:11px;border-top:3px solid var(--c)}
+.agent.dead{opacity:.45;filter:grayscale(.6)}
+.agent h3{font-size:13px;display:flex;justify-content:space-between;gap:8px}
+.agent .g{display:grid;grid-template-columns:1fr 1fr;gap:4px 9px;margin:8px 0;font:11px/1.35 var(--mono);color:var(--mut)}
+.agent .g b{color:var(--txt);font-weight:600}
+.agent canvas{width:100%;height:34px;display:block;margin-top:6px}
+.tag{font:10px var(--mono);padding:2px 6px;border-radius:5px;background:#0f151e;border:1px solid var(--line);color:var(--mut);margin-right:4px}
+.arms{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;margin-top:8px}
+.arm{height:14px;border-radius:3px;background:#0f151e}
+#log{max-height:250px;overflow:auto;font:11px/1.5 var(--mono)}
+#log div{padding:3px 0;border-bottom:1px dashed #1e2733}
+#log .w{color:var(--win)} #log .l{color:var(--lose)} #log .i{color:var(--warn)}
+canvas.chart{width:100%;height:170px;background:#0c1119;border-radius:10px;border:1px solid var(--line);display:block}
+pre{background:#0c1119;border:1px solid var(--line);border-radius:9px;padding:9px;font-size:11px;overflow:auto;max-height:180px;margin:6px 0 0}
+.hr{height:1px;background:var(--line);margin:12px 0}
+.verdict{margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--line);background:#0f151e;font-size:13px}
+.verdict.bad{border-color:var(--lose)} .verdict.ok{border-color:var(--win)} .verdict.neutral{border-color:var(--warn)}
+.prog{height:6px;background:#0f151e;border-radius:9px;overflow:hidden;margin-top:8px}
+.prog>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .2s}
+.test{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:8px;font-size:13px}
+.test.ok{border-color:var(--win)} .test.bad{border-color:var(--lose)}
+.status{padding:10px;border-radius:10px;background:#0f151e;border:1px solid var(--line);margin-top:10px;font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"></div>
+  <div style="flex:1 1 200px">
+    <h1>Paradice Dice Lab v3</h1>
+    <div class="small muted">autônomo · autoteste antes do live · aprendizado persistente</div>
+  </div>
+  <span id="connPill" class="pill">offline</span>
+  <span id="modePill" class="pill paper">paper</span>
+  <span id="runPill" class="pill">parado</span>
+</header>
+
+<main>
+<section>
+  <h2>1 · Bet Token (único input)</h2>
+  <p class="small muted" style="margin:8px 0 12px">
+    Gere em <a href="https://paradice.in/account/api" target="_blank" rel="noopener">paradice.in/account/api</a>.
+    Moeda, fator, stops, intervalo e mutação são decididos pelo sistema. O token fica só nesta aba
+    (sessionStorage: some ao fechar a aba) e vai apenas para o <i>seu</i> servidor e daí para a API.
+  </p>
+  <div class="row">
+    <div class="f"><label>Bet Token</label><input id="token" type="password" placeholder="cole o token" autocomplete="off" style="width:100%"></div>
+    <button id="btnGo" class="primary">Conectar e operar</button>
+    <button id="btnStop" class="danger" disabled>■ Parar</button>
+    <button id="btnForget" class="ghost">Esquecer token</button>
+  </div>
+  <div id="status" class="status">Iniciando autoteste…</div>
+</section>
+
+<section>
+  <h2>2 · Autoteste obrigatório (simulação, sem dinheiro)</h2>
+  <p class="small muted" style="margin:8px 0 0">
+    O live só é liberado se o sistema (a) <b>não inventar vantagem</b> num dado justo e (b) <b>encontrar</b> um viés oculto plantado e superar o controle aleatório.
+  </p>
+  <div class="prog"><i id="testProg"></i></div>
+  <div id="testFair" class="test">Dado justo: aguardando…</div>
+  <div id="testBias" class="test">Viés oculto: aguardando…</div>
+</section>
+
+<section>
+  <h2>3 · Decisões automáticas</h2>
+  <div class="kpi" style="margin-top:10px">
+    <div><span class="small muted">Moeda</span><b id="dCur">—</b></div>
+    <div><span class="small muted">Fator (medido)</span><b id="kFactor">99.00</b></div>
+    <div><span class="small muted">Vantagem da casa</span><b id="kHouse">1.00%</b></div>
+    <div><span class="small muted">Stop-loss</span><b id="dSL">—</b></div>
+    <div><span class="small muted">Trava de lucro</span><b id="dLock">—</b></div>
+    <div><span class="small muted">Intervalo</span><b id="dTick">—</b></div>
+    <div><span class="small muted">Aposta mínima (descoberta)</span><b id="dMin">—</b></div>
+    <div><span class="small muted">Mutação (adaptativa)</span><b id="dMut">—</b></div>
+    <div><span class="small muted">Risco (evidência)</span><b id="dRisk">—</b></div>
+    <div><span class="small muted">Transporte</span><b id="dTrans">—</b></div>
+  </div>
+</section>
+
+<section>
+  <h2>4 · Resultado</h2>
+  <div class="kpi" style="margin-top:10px">
+    <div><span class="small muted">Saldo</span><b id="kBalance">—</b></div>
+    <div><span class="small muted">Latência</span><b id="kLatency">—</b></div>
+    <div><span class="small muted">Apostas</span><b id="kBets">0</b></div>
+    <div><span class="small muted">Volume</span><b id="kWagered">0</b></div>
+    <div><span class="small muted">Resultado</span><b id="kPnl">0</b></div>
+    <div><span class="small muted">Geração</span><b id="kGen">0</b></div>
+    <div><span class="small muted">EV enxame</span><b id="kEV">—</b></div>
+    <div><span class="small muted">IC 95%</span><b id="kCI">—</b></div>
+    <div><span class="small muted">Controle (virtual)</span><b id="kCtl">—</b></div>
+    <div><span class="small muted">Melhor z (limiar 3.5)</span><b id="kZ">—</b></div>
+  </div>
+  <div id="verdict" class="verdict neutral">Aguardando…</div>
+  <div style="margin:12px 0 6px" class="bar"><div class="zone" id="zone"></div><div class="mark" id="mark" style="left:50%"></div></div>
+  <div class="small muted" id="lastBet">—</div>
+</section>
+
+<section>
+  <h2>5 · Enxame</h2>
+  <p class="small muted" style="margin:8px 0 0" id="autoStat">—</p>
+  <div id="agents" style="margin-top:10px"></div>
+  <div class="row" style="margin-top:12px"><button id="btnWipe" class="ghost">Apagar memória aprendida (live)</button></div>
+  <div class="grid2" style="margin-top:12px">
+    <div><h2>Genoma do campeão</h2><pre id="bestGenome">—</pre></div>
+    <div><h2>Rolls (50 faixas)</h2><canvas id="hist" class="chart"></canvas></div>
+  </div>
+  <div style="margin-top:12px"><label>Banca relativa por agente</label><canvas id="equity" class="chart"></canvas></div>
+</section>
+
+<section><h2>6 · Log</h2><div id="log" style="margin-top:8px"></div></section>
+</main>
+
+<script>
+"use strict";
+/* ============================ MOTOR ============================ */
+const VER=3, MEM="paradice-lab-v3-live-", TKEY="paradice-lab-v3-selftest";
+const ENDPOINT="https://api.paradice.in/api.php";
+const UI={render(){},progress(){},log(){}};
+// Decisões do sistema (nada disso é input do usuário)
+const POL={agents:8,paperBank:10000,genEvery:60,priorN:10,selRate:.4,mutBase:.12,maxBetFrac:.02,
+  lossBudget:.20,lockStart:.05,lockKeep:.5,zEdge:3.5,nEdge:300,plantBias:.06,simBets:40000,
+  concludeAfter:2000,concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
+const PALETTE=["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee"];
+const CHANCES=[2,5,10,20,35,50,65,80,90,95], RULES=["flat","martingale","anti","dalembert","kelly"];
+const ARMS=[]; ["ABOVE","BELOW"].forEach(side=>CHANCES.forEach(chance=>ARMS.push({i:ARMS.length,side,chance,target:side==="ABOVE"?100-chance:chance})));
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const rnd=(a=1,b=0)=>b+Math.random()*(a-b);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const fmt=(n,d=2)=>Number.isFinite(n)?n.toLocaleString("pt-BR",{minimumFractionDigits:d,maximumFractionDigits:d}):"—";
+const randn=()=>{let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const W=()=>({n:0,mean:0,m2:0});
+function welford(w,x){w.n++;const d=x-w.mean;w.mean+=d/w.n;w.m2+=d*(x-w.mean)}
+const wSE=w=>w.n>1?Math.sqrt(w.m2/(w.n-1)/w.n):Infinity;
+const ciOf=w=>{const s=wSE(w);return Number.isFinite(s)?[w.mean-1.96*s,w.mean+1.96*s]:null};
+const logLine=(t,c)=>UI.log(t,c||"");
+const dice={chance:(t,s)=>s==="ABOVE"?100-t:t,wins:(r,t,s)=>s==="ABOVE"?r>t:r<t,zone:(t,s)=>s==="ABOVE"?[t,100]:[0,t]};
+
+function mkU(name,o){return Object.assign({name,live:false,factor:99,bias:0,agents:[],gen:0,mutMul:1,lastBest:-1,
+  shared:ARMS.map(()=>({n:0,sum:0,sq:0})),ret:W(),ctl:W(),diff:W(),late:W(),lateCtl:W(),lateDiff:W(),collectLate:false,
+  rolls:[],drift:ARMS.map(()=>0),bets:0,wagered:0,pnl:0,obsFactor:null,obsN:0,minBet:.1,startBalance:null,balance:null,
+  scale:1,edge:{z:-Infinity,arm:-1},risk:.25,bestGenome:null,peakPnl:0,rr:0},o||{})}
+const F=U=>(U.live&&U.obsN>=3&&U.obsFactor)?U.obsFactor:U.factor;
+
+function bestZ(U){let z=-Infinity,arm=-1;
+  U.shared.forEach((s,i)=>{if(s.n<POL.nEdge)return;const m=s.sum/s.n,v=Math.max(1e-9,s.sq/s.n-m*m),zz=m/Math.sqrt(v/s.n);if(zz>z){z=zz;arm=i}});
+  return{z,arm}}
+
+/* ---- genoma ---- */
+function randomGenome(){const a=Math.floor(rnd(CHANCES.length)),b=Math.min(CHANCES.length-1,a+Math.floor(rnd(5)));
+  return{sideBias:rnd(1),chanceMin:CHANCES[a],chanceMax:CHANCES[b],stakeFrac:+rnd(.01,.0005).toFixed(5),rule:pick(RULES),
+    maxStreak:2+Math.floor(rnd(4)),explore:+rnd(.2,.03).toFixed(3),driftWeight:+rnd(.02,0).toFixed(4)}}
+function mutate(g,mul){const m=POL.mutBase*mul,h=JSON.parse(JSON.stringify(g));
+  if(Math.random()<m)h.sideBias=clamp(h.sideBias+randn()*.2,0,1);
+  if(Math.random()<m){const i=clamp(CHANCES.indexOf(h.chanceMin)+Math.round(randn()),0,CHANCES.length-1);h.chanceMin=CHANCES[i]}
+  if(Math.random()<m){const i=clamp(CHANCES.indexOf(h.chanceMax)+Math.round(randn()),0,CHANCES.length-1);h.chanceMax=CHANCES[i]}
+  if(h.chanceMax<h.chanceMin)[h.chanceMin,h.chanceMax]=[h.chanceMax,h.chanceMin];
+  if(Math.random()<m)h.stakeFrac=+clamp(h.stakeFrac*Math.exp(randn()*.35),.0003,.02).toFixed(5);
+  if(Math.random()<m*.5)h.rule=pick(RULES);
+  if(Math.random()<m)h.maxStreak=clamp(h.maxStreak+Math.round(randn()),1,6);
+  if(Math.random()<m)h.explore=+clamp(h.explore+randn()*.04,.01,.35).toFixed(3);
+  if(Math.random()<m)h.driftWeight=+clamp(h.driftWeight+randn()*.005,0,.03).toFixed(4);
+  return h}
+
+/* ---- agente ---- */
+class Agent{
+  constructor(id,g,bank){this.id=id;this.g=g;this.name="A"+id;this.color=PALETTE[id%PALETTE.length];
+    this.start=bank;this.bank=bank;this.peak=bank;this.maxDD=0;this.bets=0;this.wagered=0;this.winStreak=0;this.lossStreak=0;this.unit=0;
+    this.hist=[1];this.dead=false;this.gov=false;this.born=0;this.rs=W();this.since=0}
+  static from(o){return Object.assign(new Agent(o.id,o.g,o.start),o)}
+  get score(){if(this.dead||this.bank<=0)return -Infinity;if(this.rs.n<10)return -1;return this.rs.mean-wSE(this.rs)}
+  post(U,i){const arm=ARMS[i],s=U.shared[i],n0=POL.priorN,f=F(U),p=arm.chance/100,m=f/arm.chance,mu0=p*m-1;
+    const pv=Math.max(1e-6,p*(m-1)**2+(1-p)-mu0*mu0),mean=(n0*mu0+s.sum)/(n0+s.n);
+    const sv=s.n>1?Math.max(1e-6,s.sq/s.n-(s.sum/s.n)**2):pv,v=(n0*pv+s.n*sv)/(n0+s.n);
+    return{mean,var:v,se:Math.sqrt(v/(n0+s.n))}}
+  chooseArm(U){const g=this.g,allowed=ARMS.filter(a=>a.chance>=g.chanceMin&&a.chance<=g.chanceMax),pool=allowed.length?allowed:ARMS;
+    if(Math.random()<g.explore)return pick(pool);
+    let best=-Infinity,arm=pool[0];
+    for(const a of pool){const p=this.post(U,a.i);
+      const s=p.mean+p.se*randn()+g.driftWeight*U.drift[a.i]+(a.side==="ABOVE"?1:-1)*(g.sideBias-.5)*.002;
+      if(s>best){best=s;arm=a}}
+    return arm}
+  stake(U,arm,ref){const g=this.g;let base=ref*g.stakeFrac,st=base;
+    switch(g.rule){
+      case"martingale":st=base*Math.pow(2,Math.min(this.lossStreak,g.maxStreak));break;
+      case"anti":st=base*Math.pow(1.5,Math.min(this.winStreak,g.maxStreak));break;
+      case"dalembert":st=base*(1+.5*Math.min(this.unit,g.maxStreak*2));break;
+      case"kelly":{const p=this.post(U,arm.i),e=p.mean-p.se;st=e>0?clamp(.5*e/p.var,0,g.stakeFrac*3)*ref:base*.1;break}}
+    if(this.bets>=300){let ub=-Infinity;for(const a of ARMS){const p=this.post(U,a.i);ub=Math.max(ub,p.mean+2*p.se)}
+      this.gov=ub<0;if(this.gov)st*=.25}
+    st*=U.risk;   // sem evidência estatística de vantagem → aposta pequena
+    return clamp(st,U.minBet,Math.max(U.minBet,ref*POL.maxBetFrac))}
+  learn(U,res){const r=res.profit/res.bet;welford(this.rs,r);this.since++;
+    this.bank+=res.profit*U.scale;this.bets++;this.wagered+=res.bet;
+    if(res.win){this.winStreak++;this.lossStreak=0;this.unit=Math.max(0,this.unit-1)}else{this.lossStreak++;this.winStreak=0;this.unit++}
+    this.peak=Math.max(this.peak,this.bank);this.maxDD=Math.max(this.maxDD,1-this.bank/this.peak);
+    if(this.bets%5===0){this.hist.push(this.bank/this.start);if(this.hist.length>300)this.hist.shift()}
+    if(this.bank<this.start*.4)this.dead=true}
+}
+
+/* ---- enxame / evolução ---- */
+function buildSwarm(U){U.agents=[];for(let i=0;i<POL.agents;i++)U.agents.push(new Agent(i,randomGenome(),POL.paperBank))}
+function gdist(a,b){const ix=g=>CHANCES.indexOf(g.chanceMin),jx=g=>CHANCES.indexOf(g.chanceMax);
+  return Math.abs(a.sideBias-b.sideBias)+(Math.abs(ix(a)-ix(b))+Math.abs(jx(a)-jx(b)))/9+Math.abs(Math.log(a.stakeFrac/b.stakeFrac))/2
+    +(a.rule===b.rule?0:.6)+Math.abs(a.maxStreak-b.maxStreak)/10+Math.abs(a.explore-b.explore)}
+function diversity(U){const p=U.agents;let s=0,c=0;for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){s+=gdist(p[i].g,p[j].g);c++}return c?s/c:0}
+// evolui SÓ quando todos os agentes vivos atingiram o mínimo de lances desde a última geração
+function genReady(U){const pop=U.agents.filter(a=>!a.dead);return !pop.length||pop.every(a=>a.since>=POL.genEvery)}
+function resetAgent(U,a){a.bank=a.start;a.peak=a.start;a.maxDD=0;a.hist=[1];a.dead=false;a.bets=0;a.wagered=0;
+  a.winStreak=a.lossStreak=a.unit=0;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false}
+function evolve(U){
+  const pop=U.agents.slice().sort((x,y)=>y.score-x.score);if(pop.length<2)return;
+  const k=Math.max(1,Math.floor(pop.length*(1-POL.selRate))),losers=new Set(pop.slice(k));
+  pop.forEach(a=>{if(a.dead)losers.add(a)});
+  for(let i=1;i<pop.length;i++)for(let j=0;j<i;j++)if(!losers.has(pop[j])&&gdist(pop[i].g,pop[j].g)<.25){losers.add(pop[i]);break}
+  let parents=pop.filter(a=>!losers.has(a));if(!parents.length){parents=[pop[0]];losers.delete(pop[0])}
+  const best=pop[0];
+  // mutação adaptativa: sobe na estagnação ou perda de diversidade; desce quando o melhor progride
+  if(best.score>U.lastBest+1e-9)U.mutMul=Math.max(.5,U.mutMul*.9);else U.mutMul=Math.min(3,U.mutMul*1.15);
+  if(diversity(U)<.5)U.mutMul=Math.min(3,U.mutMul*1.2);
+  U.lastBest=best.score;
+  let immigrant=true;
+  for(const a of losers){if(immigrant){a.g=randomGenome();immigrant=false}else a.g=mutate(pick(parents).g,U.mutMul);resetAgent(U,a)}
+  if(best.dead)resetAgent(U,best);
+  U.agents.forEach(a=>{a.since=0});U.gen++;
+  U.bestGenome={...best.g,agente:best.name,apostas:best.rs.n,score:+best.score.toFixed(4)};
+  logLine(`geração ${U.gen}: campeão ${best.name} score ${fmt(best.score,4)} · ${losers.size} substituídos · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)}`);
+}
+
+/* ---- liquidação de uma aposta (comum a sim e live) ---- */
+function settle(U,a,arm,res){
+  a.learn(U,res);
+  const r=res.profit/res.bet;
+  welford(U.ret,r);
+  // aprendizado contrafactual: o roll revela o desfecho de TODOS os braços; controle virtual aleatório no mesmo roll
+  const f=F(U),cArm=pick(ARMS);let rc=0;
+  for(const x of ARMS){const win=dice.wins(res.roll,x.target,x.side),v=win?f/x.chance-1:-1,s=U.shared[x.i];s.n++;s.sum+=v;s.sq+=v*v;if(x===cArm)rc=v}
+  welford(U.ctl,rc);welford(U.diff,r-rc);
+  if(U.collectLate){welford(U.late,r);welford(U.lateCtl,rc);welford(U.lateDiff,r-rc)}
+  U.bets++;U.wagered+=res.bet;U.pnl+=res.profit;
+  U.rolls.push(res.roll);if(U.rolls.length>2500)U.rolls.splice(0,500);
+  if(U.bets%25===0)refreshDrift(U);
+}
+function refreshDrift(U){const w=U.rolls.slice(-400);if(w.length<100){return}
+  ARMS.forEach(a=>{const[lo,hi]=dice.zone(a.target,a.side);let c=0;for(const r of w)if(r>=lo&&r<=hi)c++;U.drift[a.i]=a.chance/100-c/w.length})}
+function refreshEdge(U){U.edge=bestZ(U);U.risk=U.edge.z>=POL.zEdge?1:.25}
+
+/* ---- SIMULAÇÃO / AUTOTESTE ---- */
+function simBet(U,amt,arm){
+  let roll=Math.floor(Math.random()*10000)/100;
+  if(U.bias>0&&Math.random()<U.bias)roll=Math.floor(Math.random()*2500)/100;   // viés oculto: parte dos rolls cai em 0–25
+  const win=dice.wins(roll,arm.target,arm.side),m=F(U)/arm.chance;
+  return{roll,win,bet:amt,mult:m,profit:win?amt*(m-1):-amt,target:arm.target,side:arm.side}}
+function simTick(U){
+  if(U.total&&U.bets>=U.total*.75)U.collectLate=true;
+  for(const a of U.agents){if(a.dead)continue;const arm=a.chooseArm(U),amt=a.stake(U,arm,a.bank);settle(U,a,arm,simBet(U,amt,arm))}
+  refreshEdge(U);if(genReady(U))evolve(U)}
+let VIEW=null;
+async function runSim(name,bias,total){
+  const U=mkU(name,{bias,total});buildSwarm(U);VIEW=U;let lastUi=0;
+  while(U.bets<total){
+    const t=performance.now();while(performance.now()-t<20&&U.bets<total)simTick(U);
+    const now=performance.now();if(now-lastUi>250){lastUi=now;UI.progress(name,U.bets/total);UI.render()}
+    await sleep(0)}
+  return U}
+function judge(U,kind){
+  const e=bestZ(U),ci=ciOf(U.ret),lci=ciOf(U.late),arm=e.arm>=0?ARMS[e.arm]:null;
+  const dz=U.lateDiff.n>30?U.lateDiff.mean/wSE(U.lateDiff):0;
+  const info={bestZ:e.z,arm:arm?`${arm.side} ${arm.chance}%`:"—",ev:U.ret.mean,ciLo:ci?ci[0]:null,ciHi:ci?ci[1]:null,
+    lateEv:U.late.mean,lateLo:lci?lci[0]:null,lateCtl:U.lateCtl.mean,diffZ:dz,bets:U.bets};
+  info.pass=kind==="fair"?(!(e.z>=POL.zEdge)&&!(ci&&ci[0]>0)&&dz<3)
+    :(e.z>=POL.zEdge&&!!arm&&arm.side==="BELOW"&&!!lci&&lci[0]>0&&dz>2);
+  return info}
+const ST={running:false,result:null,promise:null};
+function cachedTest(){try{const o=JSON.parse(localStorage.getItem(TKEY)||"null");if(o&&o.v===VER&&o.pass&&Date.now()-o.ts<864e5)return o}catch(e){}return null}
+function selfTest(){
+  if(ST.promise)return ST.promise;
+  ST.promise=(async()=>{
+    ST.running=true;const out={v:VER,ts:Date.now()};
+    for(const[key,bias]of[["fair",0],["biased",POL.plantBias]]){
+      let info;for(let k=0;k<2;k++){const U=await runSim(key,bias,POL.simBets);info=judge(U,key);info.tries=k+1;ST[key]=info;UI.render();if(info.pass)break}
+      out[key]=info}
+    out.pass=!!(out.fair.pass&&out.biased.pass);ST.result=out;ST.running=false;
+    try{localStorage.setItem(TKEY,JSON.stringify(out))}catch(e){}
+    VIEW=null;UI.render();return out})();
+  return ST.promise}
+
+/* ---- API ---- */
+const T={mode:null,token:""};
+class ApiError extends Error{constructor(kind,msg,status,json){super(msg);this.kind=kind;this.status=status;this.json=!!json}}
+function classify(msg,status){
+  if(status===401||status===403||/token|unauthor|authenticat|forbidden|permission|expired/i.test(msg))return"auth";
+  if(/insufficient|not enough|balance|funds/i.test(msg))return"funds";
+  if(status===429||/rate|too many|throttl/i.test(msg))return"rate";
+  if(/min(imum)?\b|too (low|small)|amount|bet.*(low|small)/i.test(msg))return"amount";
+  return"transient"}
+let LAT=null;
+async function gql(query,variables){
+  const url=T.mode==="direct"?ENDPOINT:"/api",ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),20000),t0=performance.now();
+  let res,txt;
+  try{res=await fetch(url,{method:"POST",credentials:"omit",signal:ctl.signal,
+      headers:{"Content-Type":"application/json","Accept":"application/json","Accept-Language":"EN",...(T.token?{"X-Access-Token":T.token}:{})},
+      body:JSON.stringify({query,variables})});
+    txt=await res.text()}
+  catch(e){throw new ApiError("transient",e.name==="AbortError"?"tempo esgotado (20s)":"rede: "+e.message)}
+  finally{clearTimeout(to)}
+  LAT=Math.round(performance.now()-t0);
+  let json;try{json=JSON.parse(txt)}catch{throw new ApiError(res.status===429||res.status>=500?"transient":"transport","resposta não-JSON (HTTP "+res.status+")",res.status)}
+  if(json.errors?.length){const m=json.errors[0].message||"erro GraphQL";throw new ApiError(classify(m,res.status),m,res.status,true)}
+  if(!res.ok)throw new ApiError(classify("",res.status),"HTTP "+res.status,res.status,true);
+  return json.data}
+async function detectTransport(){
+  for(const m of["own","direct"]){T.mode=m;try{await gql("query{__typename}");return m}catch(e){if(e.json)return m}}
+  T.mode=null;throw new ApiError("fatal","Não alcancei a API nem por /api (server.js) nem direto (CORS). Publique o server.js junto do index.html.")}
+const Q_ME=`query{me{id login wallets{currency balance}}}`;
+const M_ROLL=`mutation rollDice($number:Float!,$betAmount:Float!,$side:RollSideEnum!,$currency:CurrencyEnum!){
+  rollDice(number:$number,betAmount:$betAmount,side:$side,currency:$currency){
+    id roll number rollSide win betAmount winAmount multiplier chance game user{id login wallets{currency balance}}}}`;
+async function readWallets(){
+  const d=await gql(Q_ME);if(!d?.me)throw new ApiError("auth","a API respondeu sem os dados da conta (token inválido/expirado/sem permissão)");
+  return d.me}
+async function liveBet(U,amt,arm,cur){
+  const d=await gql(M_ROLL,{number:+arm.target.toFixed(2),betAmount:+amt.toFixed(8),side:arm.side,currency:cur});
+  const b=d?.rollDice;if(!b)throw new ApiError("transient","resposta sem rollDice");
+  const w=b.user?.wallets?.find(w=>String(w.currency).toUpperCase()===cur);if(w)U.balance=+w.balance;
+  const mult=+b.multiplier,bet=+b.betAmount,chance=dice.chance(+b.number,b.rollSide),f=mult*chance;
+  if(Number.isFinite(f)&&f>50&&f<150){U.obsN++;U.obsFactor=U.obsFactor==null?f:U.obsFactor*.95+f*.05}
+  const win=!!b.win;
+  return{roll:+b.roll,target:+b.number,side:b.rollSide,win,bet,mult,profit:win?+(bet*(mult-1)).toFixed(8):-bet}}
+
+/* ---- LIVE ---- */
+const L={running:false,U:null,cur:null,loopId:0,beat:0,busy:false,delay:600,baseDelay:600,fails:0,amountFix:0,haltReason:"",status:""};
+function saveLive(){if(!L.U||!L.cur)return;try{localStorage.setItem(MEM+L.cur,JSON.stringify({v:VER,U:L.U}))}catch(e){}}
+function loadLive(cur){try{const o=JSON.parse(localStorage.getItem(MEM+cur)||"null");if(!o||o.v!==VER||!o.U?.agents?.length)return null;
+  const U=Object.assign(mkU("live"),o.U);U.agents=o.U.agents.map(Agent.from);return U}catch(e){return null}}
+function halt(msg,planned){if(!L.running&&L.haltReason===msg)return;L.running=false;L.loopId++;L.haltReason=msg;L.status=(planned?"Encerrado (planejado): ":"Parado: ")+msg;
+  logLine("■ "+msg,planned?"i":"l");saveLive();releaseWake();UI.render()}
+function checkStops(U){
+  const pnl=U.balance-U.startBalance;U.peakPnl=Math.max(U.peakPnl||0,pnl);
+  if(pnl<=-U.startBalance*POL.lossBudget)return halt(`stop-loss automático: ${fmt(pnl,8)} (${POL.lossBudget*100}% do saldo inicial)`,true);
+  if(U.peakPnl>=U.startBalance*POL.lockStart&&pnl<U.peakPnl*POL.lockKeep)return halt(`trava de lucro: devolveu metade do pico (${fmt(U.peakPnl,8)})`,true);
+  if(U.bets>=POL.concludeAfter&&U.edge.z<POL.concludeZ)return halt(`conclusão: após ${U.bets} rolls nenhum braço mostra vantagem real (melhor z=${fmt(U.edge.z,2)}). Continuar só pagaria a vantagem da casa.`,true);
+}
+async function liveTick(){
+  const U=L.U,alive=U.agents.filter(a=>!a.dead);
+  if(!alive.length){evolve(U);return}
+  if(U.minBet>U.balance*.1)return halt("saldo pequeno demais para a aposta mínima da casa");
+  const a=alive[U.rr++%alive.length],arm=a.chooseArm(U),amt=a.stake(U,arm,U.balance);
+  U.lastAmt=amt;
+  const res=await liveBet(U,amt,arm,L.cur);
+  L.amountFix=0;settle(U,a,arm,res);UI.bet(a,arm,res);
+  logLine(`${a.name} ${res.side==="ABOVE"?">":"<"}${res.target} ch${fmt(dice.chance(res.target,res.side),0)}% x${fmt(res.mult,2)} aposta ${fmt(res.bet,8)} roll ${fmt(res.roll)} → ${res.win?"+":""}${fmt(res.profit,8)}`,res.win?"w":"l");
+  refreshEdge(U);if(genReady(U))evolve(U);
+  if(U.bets%20===0)saveLive();
+  if(U.bets%60===0){try{const me=await readWallets(),w=me.wallets.find(w=>String(w.currency).toUpperCase()===L.cur);if(w)U.balance=+w.balance}catch(e){}}
+  checkStops(U);
+  L.delay=Math.max(L.baseDelay,L.delay*.9)}
+async function onErr(e){
+  const k=e.kind||"transient";
+  if(k==="auth")return halt("token recusado/expirado: "+e.message);
+  if(k==="funds")return halt("saldo insuficiente: "+e.message);
+  if(k==="amount"){
+    const U=L.U;L.amountFix++;if(L.amountFix>10)return halt("não consegui descobrir a aposta mínima: "+e.message);
+    const nums=(e.message.match(/\d+(?:\.\d+)?(?:e-?\d+)?/gi)||[]).map(Number).filter(n=>n>U.lastAmt&&n<U.balance*.5);
+    U.minBet=nums.length?Math.max(...nums):Math.max(U.minBet*2,(U.lastAmt||U.minBet)*2);
+    logLine(`aposta mínima ajustada para ${fmt(U.minBet,8)} (${e.message})`,"i");return}
+  L.fails++;L.delay=Math.min(5000,L.delay*(k==="rate"?2:1.3));
+  const wait=Math.min(60000,1000*2**Math.min(L.fails,6));
+  L.status=`${k==="rate"?"limite de taxa":"falha"}: ${e.message} — nova tentativa em ${Math.round(wait/1000)}s (nº ${L.fails})`;
+  logLine(L.status,"l");UI.render();await sleep(wait)}
+function startLoop(){
+  const id=++L.loopId;L.beat=Date.now();
+  (async()=>{while(L.running&&L.loopId===id){
+    L.busy=true;
+    try{await liveTick();if(L.fails){L.fails=0;L.status="operando"}}catch(e){await onErr(e)}finally{L.busy=false}
+    L.beat=Date.now();try{UI.render()}catch(e){}
+    await sleep(L.delay)}})()}
+// watchdog: se o laço travar (aba suspensa, rede pendurada), reinicia sozinho
+setInterval(()=>{if(L.running&&Date.now()-L.beat>90000){logLine("watchdog: laço travado, reiniciando","i");startLoop()}},5000);
+let wl=null;
+async function acquireWake(){try{if("wakeLock"in navigator&&!wl){wl=await navigator.wakeLock.request("screen");wl.addEventListener("release",()=>{wl=null})}}catch(e){}}
+function releaseWake(){try{wl&&wl.release()}catch(e){}wl=null}
+
+async function goLive(token){
+  T.token=token;
+  L.status="aguardando autoteste…";UI.render();
+  const t=cachedTest()||await selfTest();
+  if(!t.pass){L.status="Autoteste reprovado: o sistema não provou que aprende sem inventar lucro. Live bloqueado.";UI.render();return}
+  await detectTransport();
+  const me=await readWallets();
+  const w=POL.currencyPrio.map(c=>me.wallets.find(x=>String(x.currency).toUpperCase()===c&&+x.balance>0)).find(Boolean)
+        ||me.wallets.find(x=>+x.balance>0);
+  if(!w)throw new ApiError("funds","nenhuma carteira com saldo positivo em "+me.login);
+  const cur=String(w.currency).toUpperCase();
+  let U=loadLive(cur),restored=!!U;
+  if(!U){U=mkU("live");buildSwarm(U)}
+  U.live=true;U.balance=+w.balance;U.startBalance=+w.balance;U.peakPnl=0;U.scale=POL.paperBank/U.startBalance;
+  if(!restored)U.minBet=1e-8;
+  U.scale=POL.paperBank/U.startBalance;
+  refreshEdge(U);
+  if(U.bets>=POL.concludeAfter&&U.edge.z<POL.concludeZ){L.status=`A memória já tem ${U.bets} rolls reais sem vantagem detectada (melhor z=${fmt(U.edge.z,2)}). Não vale apostar mais; use "Apagar memória" se quiser recomeçar.`;UI.render();return}
+  const sl=U.startBalance*POL.lossBudget;
+  if(!confirm(`LIVE em ${cur} como ${me.login}.\nSaldo: ${w.balance}\nApostas reais. A casa tem vantagem esperada contra você.\nStop-loss automático: ${fmt(sl,8)} (20%).\nContinuar?`))return;
+  L.U=U;L.cur=cur;L.running=true;L.fails=0;L.amountFix=0;L.delay=L.baseDelay=600;L.haltReason="";L.status="operando";VIEW=U;
+  logLine(`live ${cur} · ${restored?"memória restaurada ("+U.bets+" rolls, geração "+U.gen+")":"memória nova"}`,"i");
+  acquireWake();startLoop();UI.render()}
+
+/*==UI==*/
+if(typeof document!=="undefined"){
+const $=id=>document.getElementById(id);
+UI.log=(t,c)=>{const d=document.createElement("div");d.className=c;d.textContent=t;const L=$("log");L.prepend(d);while(L.children.length>150)L.lastChild.remove()};
+UI.progress=(name,p)=>{const k=name==="fair"?0:1;$("testProg").style.width=((k+p)/2*100)+"%"};
+UI.bet=(agent,arm,res)=>{const[lo,hi]=dice.zone(res.target,res.side),z=$("zone");z.style.left=lo+"%";z.style.width=(hi-lo)+"%";
+  const m=$("mark");m.style.left=clamp(res.roll,0,100)+"%";m.className="mark "+(res.win?"win":"lose");
+  $("lastBet").textContent=`${agent.name}: ${res.side} ${res.target} · chance ${fmt(dice.chance(res.target,res.side),0)}% · x${fmt(res.mult,3)} · roll ${fmt(res.roll)} · ${res.win?"ganhou":"perdeu"}`};
+let lastR=0;
+function testBox(el,title,info,running){
+  if(!info){el.className="test";el.textContent=title+": "+(running?"executando…":"aguardando…");return}
+  el.className="test "+(info.pass?"ok":(running?"":"bad"));
+  const p=v=>v==null?"—":fmt(v*100,2)+"%";
+  el.innerHTML=`<b>${title}</b> — ${info.pass?"✔ aprovado":(running?"em andamento":"✘ reprovado")} (${info.bets} apostas, tentativa ${info.tries||1})<br>
+   <span class="small muted">melhor z ${fmt(info.bestZ,2)} (limiar ${POL.zEdge}) em ${info.arm} · EV enxame ${p(info.ev)} [${p(info.ciLo)} … ${p(info.ciHi)}] · fase final ${p(info.lateEv)} vs controle ${p(info.lateCtl)} (z ${fmt(info.diffZ,1)})</span>`}
+UI.render=()=>{
+  const now=performance.now();if(now-lastR<120&&!UI.force)return;lastR=now;
+  const U=VIEW||L.U,live=L.running||(L.U&&L.U.live&&U===L.U),dec=live?8:2;
+  $("runPill").textContent=L.running?"rodando":(ST.running?"autoteste":"parado");$("runPill").className="pill"+(L.running?" on":"");
+  $("modePill").textContent=live?"live":"paper";$("modePill").className="pill "+(live?"live":"paper");
+  $("connPill").textContent=T.token?(L.U?.balance!=null?"conectado":"token"):"offline";$("connPill").className="pill"+(L.U?.balance!=null?" on":"");
+  $("btnGo").disabled=L.running||ST.running;$("btnStop").disabled=!L.running;
+  let st=L.status;if(!st)st=ST.running?"Rodando autoteste (simulação)…":(ST.result||cachedTest())?((ST.result||cachedTest()).pass?"Autoteste aprovado. Cole o Bet Token para operar.":"Autoteste reprovado — live bloqueado."):"Iniciando autoteste…";
+  $("status").textContent=st;
+  const t=ST.result||cachedTest();
+  testBox($("testFair"),"Dado justo (fator 99, sem vantagem)",ST.fair||t?.fair,ST.running);
+  testBox($("testBias"),`Viés oculto ${POL.plantBias*100}% em 0–25`,ST.biased||t?.biased,ST.running);
+  if(!U)return;
+  $("dCur").textContent=L.cur||"—";$("dTrans").textContent=T.mode==="own"?"servidor próprio":T.mode==="direct"?"direto":"—";
+  const f=F(U);$("kFactor").textContent=fmt(f,3);$("kHouse").textContent=fmt(100-f,2)+"%";
+  if(L.U){const sl=L.U.startBalance*POL.lossBudget;$("dSL").textContent=fmt(sl,8);$("dLock").textContent=`≥${fmt(L.U.startBalance*POL.lockStart,8)}`;
+    $("dTick").textContent=L.delay+" ms";$("dMin").textContent=fmt(L.U.minBet,8)}
+  $("dMut").textContent="×"+U.mutMul.toFixed(2);$("dRisk").textContent=U.risk>=1?"cheio (há evidência)":"reduzido (sem evidência)";
+  $("kBalance").textContent=U.balance!=null?fmt(U.balance,8):"—";$("kLatency").textContent=LAT!=null?LAT+" ms":"—";
+  $("kBets").textContent=U.bets;$("kWagered").textContent=fmt(U.wagered,dec);
+  $("kPnl").textContent=fmt(U.pnl,dec);$("kPnl").style.color=U.pnl>=0?"var(--win)":"var(--lose)";$("kGen").textContent=U.gen;
+  const c=ciOf(U.ret);$("kEV").textContent=U.ret.n>1?fmt(U.ret.mean*100,3)+"%":"—";
+  $("kCI").textContent=c?`${fmt(c[0]*100,2)}% … ${fmt(c[1]*100,2)}%`:"—";
+  $("kCtl").textContent=U.ctl.n>1?fmt(U.ctl.mean*100,3)+"%":"—";$("kZ").textContent=Number.isFinite(U.edge.z)?fmt(U.edge.z,2):"—";
+  const v=$("verdict");
+  if(U.ret.n<200){v.className="verdict neutral";v.textContent=`Coletando amostras (${U.ret.n}/200)…`}
+  else if(U.edge.z>=POL.zEdge){v.className="verdict ok";v.textContent=`Vantagem estatística detectada em ${ARMS[U.edge.arm].side} ${ARMS[U.edge.arm].chance}% (z=${fmt(U.edge.z,2)}). Stake liberado ao tamanho cheio.`}
+  else if(c&&c[1]<0){v.className="verdict bad";v.textContent="Retorno do enxame negativo com 95% de confiança e nenhum braço com vantagem: é a vantagem da casa. Stake mantido reduzido."}
+  else{v.className="verdict neutral";v.textContent="Sem evidência de vantagem (o IC inclui zero). Stake reduzido até haver prova."}
+  $("autoStat").textContent=`geração ${U.gen} · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)} · evolui quando todos os agentes vivos têm ${POL.genEvery} lances`;
+  renderAgents(U);drawEquity(U);drawHist(U);
+  const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
+  if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);
+};
+function renderAgents(U){
+  $("agents").innerHTML=U.agents.map(a=>{
+    const arms=ARMS.map(x=>{const p=a.post(U,x.i),v=clamp(p.mean/.03,-1,1),col=v>=0?`rgba(49,214,138,${.15+v*.85})`:`rgba(239,92,120,${.15-v*.85})`;
+      return`<div class="arm" title="${x.side} ch${x.chance}% EV ${(p.mean*100).toFixed(2)}% n=${U.shared[x.i].n}" style="background:${col}"></div>`}).join("");
+    return`<div class="agent ${a.dead?"dead":""}" style="--c:${a.color}">
+      <h3><span>${a.name}</span><span class="mono">${fmt(a.bank,2)}</span></h3>
+      <div class="g"><span>regra <b>${a.g.rule}</b></span><span>stake <b>${(a.g.stakeFrac*100).toFixed(2)}%</b></span>
+      <span>chance <b>${a.g.chanceMin}–${a.g.chanceMax}%</b></span><span>apostas <b>${a.bets}</b></span>
+      <span>score <b>${fmt(a.score,3)}</b></span><span>drawdown <b>${fmt(a.maxDD*100,1)}%</b></span></div>
+      <div class="arms">${arms}</div><canvas data-id="${a.id}" width="260" height="34"></canvas>
+      <div style="margin-top:6px">${a.gov?'<span class="tag">governador: EV≤0</span>':""}${a.dead?'<span class="tag">quebrado</span>':""}</div></div>`}).join("");
+  document.querySelectorAll("#agents canvas").forEach(cv=>{const a=U.agents.find(x=>x.id==cv.dataset.id);if(!a)return;
+    const ctx=cv.getContext("2d"),h=a.hist,mn=Math.min(...h,1),mx=Math.max(...h,1);ctx.clearRect(0,0,cv.width,cv.height);ctx.strokeStyle=a.color;ctx.beginPath();
+    h.forEach((y,i)=>{const px=i/Math.max(1,h.length-1)*cv.width,py=cv.height-2-(y-mn)/((mx-mn)||1)*(cv.height-4);i?ctx.lineTo(px,py):ctx.moveTo(px,py)});ctx.stroke()})}
+function sizeCanvas(cv){const r=cv.getBoundingClientRect(),d=window.devicePixelRatio||1;cv.width=r.width*d;cv.height=r.height*d;return cv.getContext("2d")}
+function drawEquity(U){const cv=$("equity"),ctx=sizeCanvas(cv),W_=cv.width,H=cv.height;ctx.clearRect(0,0,W_,H);
+  let mn=1,mx=1;U.agents.forEach(a=>a.hist.forEach(y=>{mn=Math.min(mn,y);mx=Math.max(mx,y)}));const pad=(mx-mn)*.1||.05;mn-=pad;mx+=pad;
+  ctx.strokeStyle="#26303f";ctx.beginPath();const y1=H-(1-mn)/(mx-mn)*H;ctx.moveTo(0,y1);ctx.lineTo(W_,y1);ctx.stroke();
+  U.agents.forEach(a=>{ctx.strokeStyle=a.color;ctx.lineWidth=1.6;ctx.beginPath();
+    a.hist.forEach((y,i)=>{const px=i/Math.max(1,a.hist.length-1)*W_,py=H-(y-mn)/(mx-mn)*H;i?ctx.lineTo(px,py):ctx.moveTo(px,py)});ctx.stroke()})}
+function drawHist(U){const cv=$("hist"),ctx=sizeCanvas(cv),W_=cv.width,H=cv.height;ctx.clearRect(0,0,W_,H);
+  const bins=new Array(50).fill(0),rs=U.rolls.slice(-1000);rs.forEach(r=>bins[Math.min(49,Math.floor(r/2))]++);
+  const mx=Math.max(1,...bins),exp=rs.length/50;ctx.fillStyle="#4ceccd";bins.forEach((b,i)=>{const h=b/mx*(H-4);ctx.fillRect(i*W_/50+1,H-h,W_/50-2,h)});
+  ctx.strokeStyle="#f0b23c";ctx.beginPath();const ey=H-exp/mx*(H-4);ctx.moveTo(0,ey);ctx.lineTo(W_,ey);ctx.stroke()}
+
+$("btnGo").onclick=async()=>{
+  const tk=$("token").value.trim();if(!tk){L.status="Cole o Bet Token primeiro.";UI.force=true;UI.render();return}
+  try{sessionStorage.setItem("pd-token",tk)}catch(e){}
+  $("btnGo").disabled=true;
+  try{await goLive(tk)}catch(e){L.status="Erro: "+e.message;logLine("erro: "+e.message,"l")}
+  UI.force=true;UI.render();UI.force=false};
+$("btnStop").onclick=()=>halt("parado manualmente",true);
+$("btnForget").onclick=()=>{$("token").value="";T.token="";try{sessionStorage.removeItem("pd-token")}catch(e){}if(L.running)halt("token esquecido",true);UI.render()};
+$("btnWipe").onclick=()=>{if(L.running)return;if(!confirm("Apagar toda a memória aprendida no modo live?"))return;
+  Object.keys(localStorage).filter(k=>k.startsWith(MEM)).forEach(k=>localStorage.removeItem(k));L.U=null;L.status="Memória apagada.";UI.render()};
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){if(L.running){acquireWake();if(Date.now()-L.beat>30000&&!L.busy)startLoop()}}else saveLive()});
+window.addEventListener("pagehide",saveLive);
+window.addEventListener("resize",()=>{UI.force=true;UI.render();UI.force=false});
+try{const t=sessionStorage.getItem("pd-token");if(t)$("token").value=t}catch(e){}
+(async()=>{UI.render();const c=cachedTest();if(c){ST.result=c;ST.fair=c.fair;ST.biased=c.biased;logLine("autoteste em cache aprovado (<24h)","w");UI.force=true;UI.render();UI.force=false;return}
+  await selfTest();logLine("autoteste: "+(ST.result.pass?"aprovado":"REPROVADO"),ST.result.pass?"w":"l");UI.force=true;UI.render();UI.force=false})();
+}
+</script>
+</body>
+</html>
