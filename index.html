@@ -161,7 +161,7 @@ const UI={render(){},progress(){},log(){}};
 // Decisões do sistema (nada disso é input do usuário)
 const POL={agents:8,paperBank:10000,genEvery:60,priorN:10,selRate:.4,mutBase:.12,maxBetFrac:.02,
   lossBudget:.20,lockStart:.05,lockKeep:.5,zEdge:3.5,nEdge:300,plantBias:.06,simBets:40000,
-  concludeAfter:2000,concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
+  concludeAfter:2000,trainBets:3000,dust:1e-6,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
 const PALETTE=["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee"];
 const CHANCES=[2,5,10,20,35,50,65,80,90,95], RULES=["flat","martingale","anti","dalembert","kelly"];
 const ARMS=[]; ["ABOVE","BELOW"].forEach(side=>CHANCES.forEach(chance=>ARMS.push({i:ARMS.length,side,chance,target:side==="ABOVE"?100-chance:chance})));
@@ -372,12 +372,21 @@ async function liveBet(U,amt,arm,cur){
 
 /* ---- LIVE ---- */
 const L={running:false,U:null,cur:null,loopId:0,beat:0,busy:false,delay:600,baseDelay:600,fails:0,amountFix:0,haltReason:"",status:""};
-function saveLive(){if(!L.U||!L.cur)return;try{localStorage.setItem(MEM+L.cur,JSON.stringify({v:VER,U:L.U}))}catch(e){}}
-function loadLive(cur){try{const o=JSON.parse(localStorage.getItem(MEM+cur)||"null");if(!o||o.v!==VER||!o.U?.agents?.length)return null;
+function saveLive(){if(!L.U)return;try{localStorage.setItem(MEM+"all",JSON.stringify({v:VER,U:L.U}))}catch(e){}}
+function loadLive(){try{const o=JSON.parse(localStorage.getItem(MEM+"all")||"null");if(!o||o.v!==VER||!o.U?.agents?.length)return null;
   const U=Object.assign(mkU("live"),o.U);U.agents=o.U.agents.map(Agent.from);return U}catch(e){return null}}
 function halt(msg,planned){if(!L.running&&L.haltReason===msg)return;L.running=false;L.loopId++;L.haltReason=msg;L.status=(planned?"Encerrado (planejado): ":"Parado: ")+msg;
   logLine("■ "+msg,planned?"i":"l");saveLive();releaseWake();UI.render()}
+function endTraining(U){
+  const next=(L.queue||[]).find(w=>w.cur!==POL.trainCur);
+  L.running=false;L.loopId++;saveLive();
+  if(U.edge.z<POL.concludeZ){halt(`treino em ${POL.trainCur} concluído (${U.bets} rolls): nenhuma vantagem real (melhor z=${fmt(U.edge.z,2)}). Não arrisco moedas com valor.`,true);return}
+  if(!next){halt(`treino concluído com evidência (z=${fmt(U.edge.z,2)}), mas não há moeda real com saldo útil.`,true);return}
+  logLine(`treino concluído com evidência (z=${fmt(U.edge.z,2)}) → próxima moeda: ${next.cur}`,"w");
+  L.status=`graduando para ${next.cur}…`;UI.render();
+  beginSession(next).catch(e=>{L.status="Erro: "+e.message;UI.render()})}
 function checkStops(U){
+  if(L.training){if(U.bets>=POL.trainBets)endTraining(U);return}
   const pnl=U.balance-U.startBalance;U.peakPnl=Math.max(U.peakPnl||0,pnl);
   if(pnl<=-U.startBalance*POL.lossBudget)return halt(`stop-loss automático: ${fmt(pnl,8)} (${POL.lossBudget*100}% do saldo inicial)`,true);
   if(U.peakPnl>=U.startBalance*POL.lockStart&&pnl<U.peakPnl*POL.lockKeep)return halt(`trava de lucro: devolveu metade do pico (${fmt(U.peakPnl,8)})`,true);
@@ -404,7 +413,7 @@ async function onErr(e){
   if(k==="amount"){
     const U=L.U;L.amountFix++;if(L.amountFix>10)return halt("não consegui descobrir a aposta mínima: "+e.message);
     const nums=(e.message.match(/\d+(?:\.\d+)?(?:e-?\d+)?/gi)||[]).map(Number).filter(n=>n>U.lastAmt&&n<U.balance*.5);
-    U.minBet=nums.length?Math.max(...nums):Math.max(U.minBet*2,(U.lastAmt||U.minBet)*2);
+    U.minBet=nums.length?Math.max(...nums):Math.max(U.minBet*2,(U.lastAmt||U.minBet)*2);U.minBets=U.minBets||{};U.minBets[L.cur]=U.minBet;
     logLine(`aposta mínima ajustada para ${fmt(U.minBet,8)} (${e.message})`,"i");return}
   L.fails++;L.delay=Math.min(5000,L.delay*(k==="rate"?2:1.3));
   const wait=Math.min(60000,1000*2**Math.min(L.fails,6));
@@ -430,21 +439,27 @@ async function goLive(token){
   if(!t.pass){L.status="Autoteste reprovado: o sistema não provou que aprende sem inventar lucro. Live bloqueado.";UI.render();return}
   await detectTransport();
   const me=await readWallets();
-  const w=POL.currencyPrio.map(c=>me.wallets.find(x=>String(x.currency).toUpperCase()===c&&+x.balance>0)).find(Boolean)
-        ||me.wallets.find(x=>+x.balance>0);
-  if(!w)throw new ApiError("funds","nenhuma carteira com saldo positivo em "+me.login);
-  const cur=String(w.currency).toUpperCase();
-  let U=loadLive(cur),restored=!!U;
+  const ws=me.wallets.map(w=>({cur:String(w.currency).toUpperCase(),bal:+w.balance,login:me.login}));
+  const train=ws.find(w=>w.cur===POL.trainCur&&w.bal>0);
+  const real=POL.currencyPrio.filter(c=>c!==POL.trainCur).map(c=>ws.find(w=>w.cur===c&&w.bal>=POL.dust)).filter(Boolean);
+  L.queue=[...(train?[train]:[]),...real];
+  if(!L.queue.length)throw new ApiError("funds","sem saldo em "+POL.trainCur+" e nenhuma moeda real acima do mínimo útil ("+POL.dust+"). Saldos em poeira não permitem nem a aposta mínima.");
+  L.login=me.login;L.U=null;
+  await beginSession(L.queue[0])}
+async function beginSession(w){
+  const cur=w.cur,training=cur===POL.trainCur;
+  let U=L.U||loadLive(),restored=!!U;
   if(!U){U=mkU("live");buildSwarm(U)}
-  U.live=true;U.balance=+w.balance;U.startBalance=+w.balance;U.peakPnl=0;U.scale=POL.paperBank/U.startBalance;
-  if(!restored)U.minBet=1e-8;
-  U.scale=POL.paperBank/U.startBalance;
+  U.live=true;U.balance=w.bal;U.startBalance=w.bal;U.peakPnl=0;U.pnl=0;U.wagered=0;U.scale=POL.paperBank/w.bal;
+  U.minBets=U.minBets||{};U.minBet=U.minBets[cur]||1e-8;
   refreshEdge(U);
-  if(U.bets>=POL.concludeAfter&&U.edge.z<POL.concludeZ){L.status=`A memória já tem ${U.bets} rolls reais sem vantagem detectada (melhor z=${fmt(U.edge.z,2)}). Não vale apostar mais; use "Apagar memória" se quiser recomeçar.`;UI.render();return}
-  const sl=U.startBalance*POL.lossBudget;
-  if(!confirm(`LIVE em ${cur} como ${me.login}.\nSaldo: ${w.balance}\nApostas reais. A casa tem vantagem esperada contra você.\nStop-loss automático: ${fmt(sl,8)} (20%).\nContinuar?`))return;
-  L.U=U;L.cur=cur;L.running=true;L.fails=0;L.amountFix=0;L.delay=L.baseDelay=600;L.haltReason="";L.status="operando";VIEW=U;
-  logLine(`live ${cur} · ${restored?"memória restaurada ("+U.bets+" rolls, geração "+U.gen+")":"memória nova"}`,"i");
+  if(!training&&U.bets>=POL.concludeAfter&&U.edge.z<POL.concludeZ){L.status=`A memória já tem ${U.bets} rolls reais sem vantagem detectada (melhor z=${fmt(U.edge.z,2)}). Não vale arriscar ${cur}; use "Apagar memória" se quiser recomeçar.`;UI.render();return}
+  if(!training){
+    const sl=U.startBalance*POL.lossBudget;
+    if(!confirm(`LIVE em ${cur} como ${L.login}.\nSaldo: ${w.bal.toFixed(8)}\nApostas reais. A casa tem vantagem esperada contra você.\nStop-loss automático: ${sl.toFixed(8)} (20%).\nContinuar?`))return}
+  L.U=U;L.cur=cur;L.training=training;L.running=true;L.fails=0;L.amountFix=0;L.delay=L.baseDelay=600;L.haltReason="";
+  L.status=training?`treinando em ${cur} (sem valor) até ${POL.trainBets} rolls`:"operando";VIEW=U;
+  logLine(`${training?"treino":"live"} ${cur} · ${restored?"memória restaurada ("+U.bets+" rolls, geração "+U.gen+")":"memória nova"}`,"i");
   acquireWake();startLoop();UI.render()}
 
 /*==UI==*/
@@ -475,9 +490,9 @@ UI.render=()=>{
   testBox($("testFair"),"Dado justo (fator 99, sem vantagem)",ST.fair||t?.fair,ST.running);
   testBox($("testBias"),`Viés oculto ${POL.plantBias*100}% em 0–25`,ST.biased||t?.biased,ST.running);
   if(!U)return;
-  $("dCur").textContent=L.cur||"—";$("dTrans").textContent=T.mode==="own"?"servidor próprio":T.mode==="direct"?"direto":"—";
+  $("dCur").textContent=L.cur?L.cur+(L.training?" (treino)":""):"—";$("dTrans").textContent=T.mode==="own"?"servidor próprio":T.mode==="direct"?"direto":"—";
   const f=F(U);$("kFactor").textContent=fmt(f,3);$("kHouse").textContent=fmt(100-f,2)+"%";
-  if(L.U){const sl=L.U.startBalance*POL.lossBudget;$("dSL").textContent=fmt(sl,8);$("dLock").textContent=`≥${fmt(L.U.startBalance*POL.lockStart,8)}`;
+  if(L.U){if(L.training){$("dSL").textContent="— (treino)";$("dLock").textContent="— (treino)"}else{$("dSL").textContent=fmt(L.U.startBalance*POL.lossBudget,8);$("dLock").textContent=`≥${fmt(L.U.startBalance*POL.lockStart,8)}`}
     $("dTick").textContent=L.delay+" ms";$("dMin").textContent=fmt(L.U.minBet,8)}
   $("dMut").textContent="×"+U.mutMul.toFixed(2);$("dRisk").textContent=U.risk>=1?"cheio (há evidência)":"reduzido (sem evidência)";
   $("kBalance").textContent=U.balance!=null?fmt(U.balance,8):"—";$("kLatency").textContent=LAT!=null?LAT+" ms":"—";
