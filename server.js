@@ -233,6 +233,18 @@ async function start(token, consent) {
 }
 function stop(why) { B.running = false; B.loopId++; B.phase = "idle"; B.status = why || "parado manualmente"; log("■ " + B.status, "i"); persist(); }
 
+/* ---------- keep-alive: o Render grátis dorme após ~15 min sem tráfego HTTP de entrada ---------- */
+// O ping passa pela URL PÚBLICA (conta como tráfego de entrada). Não acorda um serviço já dormindo:
+// para isso use também um pingador externo em /health (UptimeRobot / cron-job.org, a cada 5 min).
+const PUBLIC_URL = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "";
+let pingFails = 0;
+async function selfPing() {
+  if (!PUBLIC_URL) return;
+  try { const r = await fetch(PUBLIC_URL.replace(/\/$/, "") + "/health", { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error("HTTP " + r.status); pingFails = 0; B.lastPing = Date.now(); }
+  catch (e) { if (++pingFails === 3) log("keep-alive falhou 3x: " + e.message, "l"); }
+}
+setInterval(selfPing, 4 * 60 * 1000);
+
 /* ---------- HTTP ---------- */
 function snapshot() {
   const U = B.U;
@@ -254,7 +266,7 @@ http.createServer(async (req, res) => {
   try {
     const url = req.url.split("?")[0];
     if (req.method === "GET" && FILES[url]) { res.writeHead(200, { "Content-Type": FILES[url][1], "Cache-Control": "no-store" }); return fs.createReadStream(path.join(__dirname, FILES[url][0])).pipe(res); }
-    if (req.method === "GET" && url === "/health") return json(res, 200, { ok: true, running: B.running, phase: B.phase, beatAgoMs: B.beat ? Date.now() - B.beat : null });
+    if (req.method === "GET" && url === "/health") return json(res, 200, { ok: true, uptimeS: Math.round(process.uptime()), lastPing: B.lastPing || null, running: B.running, phase: B.phase, beatAgoMs: B.beat ? Date.now() - B.beat : null });
     if (req.method === "GET" && url === "/api/state") {
       if (!B.token) return json(res, 200, { running: false, phase: "idle", status: B.status, test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq }, log: LOG.slice(0, 30) });
       if (!authed(req)) return json(res, 401, { error: "token inválido" });
@@ -275,7 +287,8 @@ http.createServer(async (req, res) => {
     res.writeHead(404); res.end("not found");
   } catch (e) { json(res, 500, { error: e.message }); }
 }).listen(PORT, async () => {
-  console.log("ouvindo na porta " + PORT);
+  console.log("ouvindo na porta " + PORT + (PUBLIC_URL ? " · keep-alive em " + PUBLIC_URL : " · keep-alive DESLIGADO (defina PUBLIC_URL)"));
+  setTimeout(selfPing, 30000);
   B.U = loadU();
   const c0 = cachedTest(); if (c0) { ST.result = c0; ST.fair = c0.fair; ST.biased = c0.biased; ST.seq = c0.seq; log("autoteste em cache aprovado (<24h)", "w"); }
   else selfTest().then(r => log("autoteste: " + (r.pass ? "aprovado" : "REPROVADO"), r.pass ? "w" : "l"));
