@@ -124,10 +124,10 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><span class="small muted" id="kVolL">Volume apostado</span><b id="kVol">—</b></div>
     <div><span class="small muted">Sessões no verde (todos os agentes)</span><b id="kSessW">—</b></div>
     <div><span class="small muted">Resultado médio por sessão</span><b id="kSessM">—</b></div>
-    <div><span class="small muted">Banca virtual agregada (sem viés)</span><b id="kAgg">—</b></div>
+    <div><span class="small muted">Retorno de todos os agentes (inclui os descartados)</span><b id="kAgg">—</b></div>
   </div>
   <div id="verdict" class="verdict neutral">Aguardando…</div>
-  <p class="small muted" style="margin:10px 0 0">Os agentes jogam como apostadores profissionais: banca virtual própria, <b>sessões</b> com meta e limite de perda, e estilos (flat, bold, martingale, anti, d'Alembert, Kelly). A taxa de sessões no verde pode passar de 50%, mas é compensada por perdas maiores: o resultado médio por sessão e o agregado de <i>todos</i> os agentes (inclusive os descartados) é o número honesto. Os ROIs dos agentes sobreviventes têm viés de sobrevivência.</p>
+  <p class="small muted" style="margin:10px 0 0">Os agentes jogam como apostadores profissionais: banca virtual própria, <b>sessões</b> com meta e limite de perda, e estilos (flat, bold, martingale, anti, d'Alembert, Kelly). A taxa de sessões no verde pode passar de 50%, mas é compensada por perdas maiores: o resultado médio por sessão e o retorno somado de <i>todos</i> os agentes (inclusive os descartados) são os números honestos. Eles já incluem a vantagem da casa: num dado justo o esperado é −1% do volume. Os ROIs dos agentes sobreviventes têm viés de sobrevivência (a evolução apaga quem perdeu).</p>
   <h2 style="margin-top:14px">Resultado por moeda (desde o início da memória)</h2>
   <div id="byCur" class="small mono muted" style="margin-top:6px">—</div>
 </section>
@@ -210,7 +210,7 @@ function draw(){
   $("kCand").textContent=U.cand?`${armLabel({arm:U.cand.arm,ctx:U.cand.ctx})} · ${U.cand.w.n}/${POL.validateN}`:"nenhum";
   const cd=U.noTradeUntil>Date.now()?` (cooldown até ${new Date(U.noTradeUntil).toLocaleTimeString("pt-BR")})`:"";
   $("kTrade").textContent=trade?`${S.tradeCur} ativa`:(S.consent?"liberada se validar":"bloqueada (sem consentimento)")+cd;
-  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" rolls/s":"—";
+  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" rolls/s (teto auto "+fmt(S.rpsCap||0,0)+")":"—";
   $("kBatch").textContent=S.batchOff?"1 (API não aceita lote)":(S.batch||1);
   const dg=diagStats(U);$("kChi").textContent=dg.n>=500?fmt(dg.chiZ,2)+" (alerta > 4)":"coletando…";
   $("kAc").textContent=dg.n>=500?`${fmt(dg.acZ,2)} · lag ${dg.lag} (alerta > 4,5)`:"coletando…";
@@ -236,7 +236,7 @@ function draw(){
   else if(c&&c[1]<0){v.className="verdict bad";v.textContent="Retorno do enxame negativo com 95% de confiança e nenhum braço com vantagem: é a vantagem da casa. O sistema segue treinando em "+tc+" e vigiando."}
   else if(c&&c[0]>0){v.className="verdict neutral";v.textContent=`O retorno do enxame está positivo (IC ${fmt(c[0]*100,1)}% … ${fmt(c[1]*100,1)}%), mas isso NÃO é vantagem confirmada: com poucas amostras, apostas de chance baixa (pagam 20x–50x) dão sorte facilmente, e o IC normal subestima essa cauda. Só vale o que passar na validação em rolls novos. Continue coletando (referência: 20.000 rolls).`}
   else{v.className="verdict neutral";v.textContent="Sem evidência de vantagem (o IC inclui zero). Segue treinando e vigiando."}
-  $("autoStat").textContent=`geração ${U.gen} · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)} · evolui quando todos os agentes vivos têm ${POL.genEvery} lances`;
+  $("autoStat").textContent=`geração ${U.gen} · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)} · evolui quando todos os agentes vivos têm ${(U.hp||POL).genEvery} lances · config auto: seleção ${(U.hp||POL).selRate}, mutação ${(U.hp||POL).mutBase} · cada roll real ensina todos os agentes`;
   renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
   const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
   if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);

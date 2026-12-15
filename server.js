@@ -45,7 +45,7 @@ const log = (m, c) => HOOK.log(m, c);
 /* ---------- estado do robô ---------- */
 const B = { token: "", consent: false, running: false, phase: "idle", status: "aguardando o Bet Token", login: "",
   wallets: {}, walletsAt: 0, tradeCur: null, tradeStart: 0, tradePeak: 0, loopId: 0, beat: 0, fails: 0, delay: POL.trainDelay,
-  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], batch: 1, batchOff: false, batchBad: 0, okStreak: 0, tu: disk.tu || {} };
+  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], batch: 1, batchOff: false, batchBad: 0, okStreak: 0, tu: disk.tu || {}, rpsCap: POL.rpsStart, rpsOk: 0 };
 const stat = c => (B.stat[c] = B.stat[c] || { bets: 0, wagered: 0, pnl: 0 });
 
 function loadU() {
@@ -192,9 +192,19 @@ async function trainStep() {
   if (K === 1) { try { results = [await liveBet(U, amt, bets[0].arm, cur)]; } catch (e) { results = []; error = e; } }
   else ({ results, error } = await liveBatch(U, bets, cur));
   for (let i = 0; i < results.length; i++) {      // processa na ordem em que o servidor sorteou (contexto do roll anterior preservado)
-    const { a, arm } = bets[i], res = results[i];
-    U.scale = a.stake(U, arm, a.bank) / res.bet;  // banca virtual evolui com a aposta que a REGRA do agente faria
-    settle(U, a, arm, res); record(cur, res);
+    const { a: owner, arm: ownArm } = bets[i], res = results[i];
+    // TODOS os agentes vivos jogam este roll na banca virtual: o roll revela o desfecho de qualquer braço,
+    // então cada agente decide ANTES de ver o roll (só com o que veio até o roll anterior) e é liquidado depois.
+    // Resultado: cada roll ensina N agentes (8x mais aprendizado por aposta real, sem nenhuma requisição extra).
+    U.scale = 1;
+    for (const ag of U.agents) {
+      if (ag.dead) continue;
+      const arm = ag === owner ? ownArm : ag.chooseArm(U), vamt = ag.stake(U, arm, ag.bank);
+      const win = dice.wins(res.roll, arm.target, arm.side), m = E.F(U) / arm.chance;
+      const vres = { roll: res.roll, win, bet: vamt, mult: m, profit: win ? vamt * (m - 1) : -vamt };
+      ag.learn(U, vres); U.vp = (U.vp || 0) + vres.profit; U.vv = (U.vv || 0) + vres.bet;
+    }
+    E.observe(U, res); record(cur, res);          // parte compartilhada (contrafactual, detectores, IC) conta UMA vez por roll real
     refreshEdge(U); if (genReady(U)) evolve(U);
   }
   note(results.length);
@@ -213,7 +223,10 @@ async function trainStep() {
   if (!B.batchOff && ++B.okStreak >= 3 && B.batch < POL.maxBatch) { B.batch = Math.min(POL.maxBatch, B.batch * 2); B.okStreak = 0; }
   B.delay = B.delay < 20 ? POL.trainDelay : B.delay * .9;
   B.status = `treinando em ${cur}${cur === POL.trainCur ? "" : " (aposta mínima, orçamento 24h)"} · ${U.bets} rolls · ${fmt(rate(), 1)} rolls/s (lote ${K}) · melhor z ${fmt(U.edge.z, 2)} (limiar ${POL.zEdge})` + (U.cand ? ` · validando candidato ${U.cand.w.n}/${POL.validateN}` : "");
-  const floor = Math.max(0, Math.round(1000 * results.length / POL.maxRps) - (B.lat || 0));   // teto de velocidade (MAX_ROLLS_PER_SEC)
+  // controlador de velocidade adaptativo (AIMD): sobe 15% a cada 8 lotes sem erro, corta pela metade ao primeiro limite de taxa.
+  // POL.maxRps (env MAX_ROLLS_PER_SEC) é só o teto absoluto.
+  if (++B.rpsOk >= 8) { B.rpsOk = 0; B.rpsCap = Math.min(POL.maxRps, B.rpsCap * 1.15); }
+  const floor = Math.max(0, Math.round(1000 * results.length / B.rpsCap) - (B.lat || 0));
   return Math.max(B.delay, floor);
 }
 async function tradeStep() {
@@ -254,6 +267,7 @@ async function onErr(e) {
     log(`${c} sem saldo para apostar — pausada por 1 h; ${B.trainCur ? "sigo treinando em " + B.trainCur : "aguardando"}`, "l"); return 500;
   }
   if (k === "amount") { await bump(U, e, B.phase === "trade" ? B.tradeCur : B.trainCur, U.lastAmt || 0); return 100; }
+  if (k === "rate") { B.rpsCap = Math.max(5, B.rpsCap * .5); B.rpsOk = 0; log(`limite de taxa: teto adaptativo reduzido para ${B.rpsCap.toFixed(0)} rolls/s`, "i"); }
   B.fails++; B.okStreak = 0; B.delay = Math.min(10000, Math.max(200, B.delay) * (k === "rate" ? 2 : 1.3));
   const wait = Math.min(60000, 1000 * 2 ** Math.min(B.fails, 6));
   B.status = `${k === "rate" ? "limite de taxa" : "falha"}: ${e.message} — nova tentativa em ${Math.round(wait / 1000)}s (nº ${B.fails}); o robô não para`;
@@ -295,11 +309,11 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), batch: B.batchOff ? 1 : B.batch, batchOff: B.batchOff, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), batch: B.batchOff ? 1 : B.batch, batchOff: B.batchOff, rpsCap: B.rpsCap, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
-      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome },
+      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta },
     log: LOG.slice(0, 150) };
 }
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };

@@ -1,14 +1,14 @@
 
 "use strict";
 /* ============================ MOTOR ============================ */
-const VER=3, MEM="paradice-lab-v3-live-", TKEY="paradice-lab-v3-selftest3";
+const VER=4, MEM="paradice-lab-v3-live-", TKEY="paradice-lab-v3-selftest3";
 const ENDPOINT="https://api.paradice.in/api.php";
 const HOOK={render(){},progress(){},log(){}};
 const STORE={get(k){try{return JSON.parse(localStorage.getItem(k)||"null")}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 // Decisões do sistema (nada disso é input do usuário)
 const POL={agents:8,paperBank:10000,genEvery:60,priorN:10,selRate:.4,mutBase:.12,maxBetFrac:.02,
   lossBudget:.20,lockStart:.05,lockKeep:.5,zEdge:3.5,nEdge:300,plantBias:.06,plantSeq:.10,simBets:40000,
-  dust:1e-6,vCap:.05,tuitionFrac:.10,trainDelay:0,tradeDelay:600,maxBatch:10,maxRps:20,validateN:2000,validateZ:2.5,fadeN:1000,fadeZ:1,cooldownMs:6*3600e3,candGapBets:3000,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
+  dust:1e-6,vCap:.05,tuitionFrac:.10,trainDelay:0,tradeDelay:600,maxBatch:25,maxRps:300,rpsStart:20,metaEpoch:10,validateN:2000,validateZ:2.5,fadeN:1000,fadeZ:1,cooldownMs:6*3600e3,candGapBets:3000,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
 const PALETTE=["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee"];
 const CHANCES=[2,5,10,20,35,50,65,80,90,95], RULES=["flat","martingale","anti","dalembert","kelly","bold"],TARGETS=[.03,.05,.1,.2,.5],STOPS=[.05,.1,.2,.3];
 const ARMS=[]; ["ABOVE","BELOW"].forEach(side=>CHANCES.forEach(chance=>ARMS.push({i:ARMS.length,side,chance,target:side==="ABOVE"?100-chance:chance})));
@@ -30,6 +30,7 @@ const ctxOf=U=>U.prev==null?-1:(U.prev<50?0:1);
 function mkU(name,o){return Object.assign({name,live:false,factor:99,bias:0,agents:[],gen:0,mutMul:1,lastBest:-1,
   shared:zeroStats(),sharedC:[zeroStats(),zeroStats()],prev:null,lastRoll:null,seq:0,ret:W(),ctl:W(),diff:W(),late:W(),lateCtl:W(),lateDiff:W(),collectLate:false,
   rolls:[],drift:ARMS.map(()=>0),bets:0,wagered:0,pnl:0,obsFactor:null,obsN:0,minBet:.1,startBalance:null,balance:null,
+  hp:{selRate:POL.selRate,mutBase:POL.mutBase,genEvery:POL.genEvery},meta:null,
   scale:1,edge:{z:-Infinity,arm:-1},risk:.25,bestGenome:null,peakPnl:0,rr:0,cand:null,nextCandAt:0,noTradeUntil:0,minBets:{},vp:0,vv:0,sa:{n:0,won:0,sum:0},dg:{n:0,bins:new Array(100).fill(0),ac:new Array(9).fill(0),last:[]}},o||{})}
 const F=U=>(U.live&&U.obsN>=3&&U.obsFactor)?U.obsFactor:U.factor;
 
@@ -46,7 +47,7 @@ function randomGenome(){const a=Math.floor(rnd(CHANCES.length)),b=Math.min(CHANC
   return{sideBias:rnd(1),chanceMin:CHANCES[a],chanceMax:CHANCES[b],stakeFrac:+rnd(.03,.002).toFixed(5),rule:pick(RULES),
     maxStreak:2+Math.floor(rnd(4)),explore:+rnd(.2,.03).toFixed(3),driftWeight:+rnd(.02,0).toFixed(4),ctx:Math.random()<.5?1:0,target:pick(TARGETS),stop:pick(STOPS)}}
 function cross(a,b){const h={};for(const k of Object.keys(a))h[k]=Math.random()<.5?a[k]:b[k];if(h.chanceMax<h.chanceMin)[h.chanceMin,h.chanceMax]=[h.chanceMax,h.chanceMin];return h}
-function mutate(g,mul){const m=POL.mutBase*mul,h=JSON.parse(JSON.stringify(g));
+function mutate(g,mul,base){const m=(base||POL.mutBase)*mul,h=JSON.parse(JSON.stringify(g));
   if(Math.random()<m)h.sideBias=clamp(h.sideBias+randn()*.2,0,1);
   if(Math.random()<m){const i=clamp(CHANCES.indexOf(h.chanceMin)+Math.round(randn()),0,CHANCES.length-1);h.chanceMin=CHANCES[i]}
   if(Math.random()<m){const i=clamp(CHANCES.indexOf(h.chanceMax)+Math.round(randn()),0,CHANCES.length-1);h.chanceMax=CHANCES[i]}
@@ -110,12 +111,28 @@ function gdist(a,b){const ix=g=>CHANCES.indexOf(g.chanceMin),jx=g=>CHANCES.index
     +(a.rule===b.rule?0:.6)+Math.abs(a.maxStreak-b.maxStreak)/10+Math.abs(a.explore-b.explore)+(!!a.ctx===!!b.ctx?0:.3)+(a.target===b.target?0:.15)+(a.stop===b.stop?0:.15)}
 function diversity(U){const p=U.agents;let s=0,c=0;for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){s+=gdist(p[i].g,p[j].g);c++}return c?s/c:0}
 // evolui SÓ quando todos os agentes vivos atingiram o mínimo de lances desde a última geração
-function genReady(U){const pop=U.agents.filter(a=>!a.dead);return !pop.length||pop.every(a=>a.since>=POL.genEvery)}
+const HP=U=>U.hp||POL;
+function genReady(U){const pop=U.agents.filter(a=>!a.dead),ge=HP(U).genEvery;return !pop.length||pop.every(a=>a.since>=ge)}
+/* ---- meta-aprendizado: o enxame calibra os próprios hiperparâmetros (bandido de Thompson) ----
+   recompensa = retorno por unidade apostada de TODOS os agentes durante a época (mede a qualidade real das decisões) */
+const HP_SET=[{selRate:.4,mutBase:.12,genEvery:60},{selRate:.5,mutBase:.2,genEvery:40},{selRate:.3,mutBase:.08,genEvery:100},
+  {selRate:.4,mutBase:.15,genEvery:30},{selRate:.5,mutBase:.1,genEvery:150},{selRate:.25,mutBase:.25,genEvery:60}];
+function metaStep(U){
+  const m=U.meta||(U.meta={arm:0,gens:0,ep:0,vp0:U.vp||0,vv0:U.vv||0,cfg:HP_SET.map(c=>({...c})),st:HP_SET.map(()=>({n:0,mean:0}))});
+  if(++m.gens<POL.metaEpoch)return;
+  const dv=(U.vv||0)-m.vv0,r=dv>0?((U.vp||0)-m.vp0)/dv:0,s=m.st[m.arm];s.n++;s.mean+=(r-s.mean)/s.n;m.ep++;
+  // o próprio conjunto de configurações evolui: a cada 8 épocas a pior (com ≥2 amostras) é trocada por uma mutação da melhor
+  if(m.ep%8===0){let bi=0,wi=-1;m.st.forEach((x,i)=>{if(x.mean>m.st[bi].mean)bi=i;if(x.n>=2&&(wi<0||x.mean<m.st[wi].mean))wi=i});
+    if(wi>=0&&wi!==bi){const b=m.cfg[bi];m.cfg[wi]={selRate:+clamp(b.selRate+randn()*.05,.2,.6).toFixed(3),mutBase:+clamp(b.mutBase*Math.exp(randn()*.3),.04,.35).toFixed(3),genEvery:Math.round(clamp(b.genEvery*Math.exp(randn()*.3),20,250))};m.st[wi]={n:0,mean:0};
+      logLine(`meta-aprendizado: config #${wi} descartada e substituída por mutação da #${bi}`,"i")}}
+  let best=-Infinity,pk=0;m.st.forEach((x,i)=>{const sc=x.mean+(.05/Math.sqrt(x.n+1))*randn();if(sc>best){best=sc;pk=i}});
+  m.arm=pk;m.gens=0;m.vp0=U.vp||0;m.vv0=U.vv||0;U.hp={...m.cfg[pk]};
+  logLine(`meta-aprendizado: época com retorno ${fmt(r*100,2)}% do volume · próxima config #${pk} (seleção ${U.hp.selRate}, mutação ${U.hp.mutBase}, ${U.hp.genEvery} lances/geração)`)}
 function resetAgent(U,a){a.bank=a.start;a.peak=a.start;a.maxDD=0;a.hist=[1];a.dead=false;a.bets=0;a.wagered=0;
   a.winStreak=a.lossStreak=a.unit=0;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false;a.sess={won:0,lost:0,n:0};a.sw=W();a.sstart=a.start}
 function evolve(U){
   const pop=U.agents.slice().sort((x,y)=>y.score-x.score);if(pop.length<2)return;
-  const k=Math.max(1,Math.floor(pop.length*(1-POL.selRate))),losers=new Set(pop.slice(k));
+  const k=Math.max(1,Math.floor(pop.length*(1-HP(U).selRate))),losers=new Set(pop.slice(k));
   pop.forEach(a=>{if(a.dead)losers.add(a)});
   for(let i=1;i<pop.length;i++)for(let j=0;j<i;j++)if(!losers.has(pop[j])&&gdist(pop[i].g,pop[j].g)<.25){losers.add(pop[i]);break}
   let parents=pop.filter(a=>!losers.has(a));if(!parents.length){parents=[pop[0]];losers.delete(pop[0])}
@@ -125,9 +142,9 @@ function evolve(U){
   if(diversity(U)<.5)U.mutMul=Math.min(3,U.mutMul*1.2);
   U.lastBest=best.score;
   let immigrant=true;
-  for(const a of losers){if(immigrant){a.g=randomGenome();immigrant=false}else{const p1=pick(parents),p2=pick(parents);a.g=mutate((p1!==p2&&Math.random()<.5)?cross(p1.g,p2.g):p1.g,U.mutMul)}resetAgent(U,a)}
+  for(const a of losers){if(immigrant){a.g=randomGenome();immigrant=false}else{const p1=pick(parents),p2=pick(parents);a.g=mutate((p1!==p2&&Math.random()<.5)?cross(p1.g,p2.g):p1.g,U.mutMul,HP(U).mutBase)}resetAgent(U,a)}
   if(best.dead)resetAgent(U,best);
-  U.agents.forEach(a=>{a.since=0});U.gen++;
+  U.agents.forEach(a=>{a.since=0});U.gen++;if(U.live)metaStep(U);
   U.bestGenome={...best.g,agente:best.name,apostas:best.rs.n,score:+best.score.toFixed(4)};
   logLine(`geração ${U.gen}: campeão ${best.name} score ${fmt(best.score,4)} · ${losers.size} substituídos · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)}`);
 }
@@ -135,6 +152,9 @@ function evolve(U){
 /* ---- liquidação de uma aposta (comum a sim e live) ---- */
 function settle(U,a,arm,res){
   a.learn(U,res);U.vp=(U.vp||0)+res.profit*U.scale;U.vv=(U.vv||0)+res.bet*U.scale;
+  observe(U,res)}
+// parte compartilhada: UM roll real ensina todos os braços (contrafactual) e alimenta os detectores
+function observe(U,res){
   const r=res.profit/res.bet;
   welford(U.ret,r);
   // aprendizado contrafactual: o roll revela o desfecho de TODOS os braços; controle virtual aleatório no mesmo roll
@@ -205,5 +225,5 @@ function selfTest(){
   return ST.promise}
 
 
-if(typeof module!=="undefined"&&module.exports)module.exports={VER,POL,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,refreshEdge,evolve,genReady,selfTest,cachedTest,
+if(typeof module!=="undefined"&&module.exports)module.exports={VER,POL,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
   bestZ,diagStats,simTick,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};
