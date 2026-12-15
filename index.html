@@ -93,7 +93,11 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><span class="small muted">Candidato</span><b id="kCand">nenhum</b></div>
     <div><span class="small muted">Operação real</span><b id="kTrade">bloqueada</b></div>
     <div><span class="small muted">Aposta mín. (treino)</span><b id="kMin">—</b></div>
-    <div><span class="small muted">Intervalo</span><b id="kDelay">—</b></div>
+    <div><span class="small muted">Velocidade</span><b id="kRate">—</b></div>
+    <div><span class="small muted">Apostas por requisição (lote)</span><b id="kBatch">—</b></div>
+    <div><span class="small muted">Uniformidade dos rolls (χ², z)</span><b id="kChi">—</b></div>
+    <div><span class="small muted">Autocorrelação máx. (z, lag)</span><b id="kAc">—</b></div>
+    <div><span class="small muted">Alerta de padrão</span><b id="kFlag">—</b></div>
   </div>
 </section>
 
@@ -202,11 +206,15 @@ function draw(){
   if(!S.U){return}
   const U=hyd(S.U),tc=S.trainCur,bal=S.wallets||{};
   $("kPhase").textContent=({train:"treino",trade:"operação real",wait:"aguardando saldo",idle:"parado"})[S.phase]||S.phase;
-  $("kBal").textContent=bal[tc]!=null?fmt(bal[tc],4):"—";
+  $("kBal").textContent=bal[tc]!=null?fmt(bal[tc],8):"—";
   $("kCand").textContent=U.cand?`${armLabel({arm:U.cand.arm,ctx:U.cand.ctx})} · ${U.cand.w.n}/${POL.validateN}`:"nenhum";
   const cd=U.noTradeUntil>Date.now()?` (cooldown até ${new Date(U.noTradeUntil).toLocaleTimeString("pt-BR")})`:"";
   $("kTrade").textContent=trade?`${S.tradeCur} ativa`:(S.consent?"liberada se validar":"bloqueada (sem consentimento)")+cd;
-  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kDelay").textContent=Math.round(S.delay)+" ms";
+  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" rolls/s":"—";
+  $("kBatch").textContent=S.batchOff?"1 (API não aceita lote)":(S.batch||1);
+  const dg=diagStats(U);$("kChi").textContent=dg.n>=500?fmt(dg.chiZ,2)+" (alerta > 4)":"coletando…";
+  $("kAc").textContent=dg.n>=500?`${fmt(dg.acZ,2)} · lag ${dg.lag} (alerta > 4,5)`:"coletando…";
+  const fl=$("kFlag");fl.textContent=dg.n<500?"—":(dg.flag?"PADRÃO DETECTADO":"nenhum (rolls parecem aleatórios)");fl.style.color=dg.flag?"var(--warn)":"";
   $("kBets").textContent=U.bets;$("kLatency").textContent=S.lat!=null?S.lat+" ms":"—";$("kGen").textContent=U.gen;
   const f=F(U);$("kFactor").textContent=fmt(f,3);$("kHouse").textContent=fmt(100-f,2)+"%";
   const c=ciOf(U.ret);$("kEV").textContent=U.ret.n>1?fmt(U.ret.mean*100,3)+"%":"—";
@@ -216,16 +224,17 @@ function draw(){
   $("kSessW").textContent=sa.n?`${fmt(sa.won/sa.n*100,1)}% (${sa.won}/${sa.n})`:"—";
   const sm=$("kSessM");sm.textContent=sa.n?fmt(sa.sum/sa.n*100,2)+"%":"—";sm.style.color=sa.n?(sa.sum>=0?"var(--win)":"var(--lose)"):"";
   const ag=$("kAgg");ag.textContent=U.vv>0?fmt(U.vp/U.vv*100,2)+"% do volume":"—";ag.style.color=U.vv>0?(U.vp>=0?"var(--win)":"var(--lose)"):"";
-  const cur=S.phase==="trade"&&S.tradeCur?S.tradeCur:tc,dc=cur===POL.trainCur?4:8,ps=(S.stat||{})[cur];
+  const cur=S.phase==="trade"&&S.tradeCur?S.tradeCur:tc,dc=8,ps=(S.stat||{})[cur];
   $("kPnlL").textContent="Resultado em "+cur;$("kVolL").textContent="Volume em "+cur;
   const pe=$("kPnl");pe.textContent=ps?(ps.pnl>0?"+":"")+fmt(ps.pnl,dc):"0";pe.style.color=!ps||ps.pnl===0?"":(ps.pnl>0?"var(--win)":"var(--lose)");
   $("kVol").textContent=ps?fmt(ps.wagered,dc)+` (${ps.bets} apostas)`:"—";
-  const rows=Object.entries(S.stat||{}).map(([c,x])=>`${c}: ${x.bets} apostas · volume ${fmt(x.wagered,c===POL.trainCur?4:8)} · resultado ${x.pnl>0?"+":""}${fmt(x.pnl,c===POL.trainCur?4:8)}${bal[c]!=null?" · saldo "+fmt(bal[c],c===POL.trainCur?4:8):""}`);
+  const rows=Object.entries(S.stat||{}).map(([c,x])=>`${c}: ${x.bets} apostas · volume ${fmt(x.wagered,8)} · resultado ${x.pnl>0?"+":""}${fmt(x.pnl,8)}${bal[c]!=null?" · saldo "+fmt(bal[c],8):""}`);
   $("byCur").innerHTML=rows.length?rows.join("<br>"):"sem apostas ainda";
   const v=$("verdict");
   if(U.ret.n<200){v.className="verdict neutral";v.textContent=`Coletando amostras (${U.ret.n}/200)…`}
   else if(U.cand){v.className="verdict ok";v.textContent=`Candidato em validação: ${armLabel({arm:U.cand.arm,ctx:U.cand.ctx})}. Só opera moeda real se se confirmar em ${POL.validateN} rolls novos.`}
   else if(c&&c[1]<0){v.className="verdict bad";v.textContent="Retorno do enxame negativo com 95% de confiança e nenhum braço com vantagem: é a vantagem da casa. O sistema segue treinando em "+tc+" e vigiando."}
+  else if(c&&c[0]>0){v.className="verdict neutral";v.textContent=`O retorno do enxame está positivo (IC ${fmt(c[0]*100,1)}% … ${fmt(c[1]*100,1)}%), mas isso NÃO é vantagem confirmada: com poucas amostras, apostas de chance baixa (pagam 20x–50x) dão sorte facilmente, e o IC normal subestima essa cauda. Só vale o que passar na validação em rolls novos. Continue coletando (referência: 20.000 rolls).`}
   else{v.className="verdict neutral";v.textContent="Sem evidência de vantagem (o IC inclui zero). Segue treinando e vigiando."}
   $("autoStat").textContent=`geração ${U.gen} · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)} · evolui quando todos os agentes vivos têm ${POL.genEvery} lances`;
   renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);

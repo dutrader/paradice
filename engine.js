@@ -8,7 +8,7 @@ const STORE={get(k){try{return JSON.parse(localStorage.getItem(k)||"null")}catch
 // Decisões do sistema (nada disso é input do usuário)
 const POL={agents:8,paperBank:10000,genEvery:60,priorN:10,selRate:.4,mutBase:.12,maxBetFrac:.02,
   lossBudget:.20,lockStart:.05,lockKeep:.5,zEdge:3.5,nEdge:300,plantBias:.06,plantSeq:.10,simBets:40000,
-  dust:1e-6,vCap:.05,tuitionFrac:.10,trainDelay:500,tradeDelay:600,validateN:2000,validateZ:2.5,fadeN:1000,fadeZ:1,cooldownMs:6*3600e3,candGapBets:3000,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
+  dust:1e-6,vCap:.05,tuitionFrac:.10,trainDelay:0,tradeDelay:600,maxBatch:10,maxRps:20,validateN:2000,validateZ:2.5,fadeN:1000,fadeZ:1,cooldownMs:6*3600e3,candGapBets:3000,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
 const PALETTE=["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee"];
 const CHANCES=[2,5,10,20,35,50,65,80,90,95], RULES=["flat","martingale","anti","dalembert","kelly","bold"],TARGETS=[.03,.05,.1,.2,.5],STOPS=[.05,.1,.2,.3];
 const ARMS=[]; ["ABOVE","BELOW"].forEach(side=>CHANCES.forEach(chance=>ARMS.push({i:ARMS.length,side,chance,target:side==="ABOVE"?100-chance:chance})));
@@ -30,7 +30,7 @@ const ctxOf=U=>U.prev==null?-1:(U.prev<50?0:1);
 function mkU(name,o){return Object.assign({name,live:false,factor:99,bias:0,agents:[],gen:0,mutMul:1,lastBest:-1,
   shared:zeroStats(),sharedC:[zeroStats(),zeroStats()],prev:null,lastRoll:null,seq:0,ret:W(),ctl:W(),diff:W(),late:W(),lateCtl:W(),lateDiff:W(),collectLate:false,
   rolls:[],drift:ARMS.map(()=>0),bets:0,wagered:0,pnl:0,obsFactor:null,obsN:0,minBet:.1,startBalance:null,balance:null,
-  scale:1,edge:{z:-Infinity,arm:-1},risk:.25,bestGenome:null,peakPnl:0,rr:0,cand:null,nextCandAt:0,noTradeUntil:0,minBets:{},vp:0,vv:0,sa:{n:0,won:0,sum:0}},o||{})}
+  scale:1,edge:{z:-Infinity,arm:-1},risk:.25,bestGenome:null,peakPnl:0,rr:0,cand:null,nextCandAt:0,noTradeUntil:0,minBets:{},vp:0,vv:0,sa:{n:0,won:0,sum:0},dg:{n:0,bins:new Array(100).fill(0),ac:new Array(9).fill(0),last:[]}},o||{})}
 const F=U=>(U.live&&U.obsN>=3&&U.obsFactor)?U.obsFactor:U.factor;
 
 function bestZ(U){let z=-Infinity,arm=-1,ctx=-1,zg=-Infinity,zc=-Infinity;
@@ -45,6 +45,7 @@ const armLabel=e=>e.arm<0?"—":`${ARMS[e.arm].side} ${ARMS[e.arm].chance}%`+(e.
 function randomGenome(){const a=Math.floor(rnd(CHANCES.length)),b=Math.min(CHANCES.length-1,a+Math.floor(rnd(5)));
   return{sideBias:rnd(1),chanceMin:CHANCES[a],chanceMax:CHANCES[b],stakeFrac:+rnd(.03,.002).toFixed(5),rule:pick(RULES),
     maxStreak:2+Math.floor(rnd(4)),explore:+rnd(.2,.03).toFixed(3),driftWeight:+rnd(.02,0).toFixed(4),ctx:Math.random()<.5?1:0,target:pick(TARGETS),stop:pick(STOPS)}}
+function cross(a,b){const h={};for(const k of Object.keys(a))h[k]=Math.random()<.5?a[k]:b[k];if(h.chanceMax<h.chanceMin)[h.chanceMin,h.chanceMax]=[h.chanceMax,h.chanceMin];return h}
 function mutate(g,mul){const m=POL.mutBase*mul,h=JSON.parse(JSON.stringify(g));
   if(Math.random()<m)h.sideBias=clamp(h.sideBias+randn()*.2,0,1);
   if(Math.random()<m){const i=clamp(CHANCES.indexOf(h.chanceMin)+Math.round(randn()),0,CHANCES.length-1);h.chanceMin=CHANCES[i]}
@@ -124,7 +125,7 @@ function evolve(U){
   if(diversity(U)<.5)U.mutMul=Math.min(3,U.mutMul*1.2);
   U.lastBest=best.score;
   let immigrant=true;
-  for(const a of losers){if(immigrant){a.g=randomGenome();immigrant=false}else a.g=mutate(pick(parents).g,U.mutMul);resetAgent(U,a)}
+  for(const a of losers){if(immigrant){a.g=randomGenome();immigrant=false}else{const p1=pick(parents),p2=pick(parents);a.g=mutate((p1!==p2&&Math.random()<.5)?cross(p1.g,p2.g):p1.g,U.mutMul)}resetAgent(U,a)}
   if(best.dead)resetAgent(U,best);
   U.agents.forEach(a=>{a.since=0});U.gen++;
   U.bestGenome={...best.g,agente:best.name,apostas:best.rs.n,score:+best.score.toFixed(4)};
@@ -142,9 +143,21 @@ function settle(U,a,arm,res){
   welford(U.ctl,rc);welford(U.diff,r-rc);
   if(U.collectLate){welford(U.late,r);welford(U.lateCtl,rc);welford(U.lateDiff,r-rc)}
   U.bets++;U.wagered+=res.bet;U.pnl+=res.profit;U.prev=res.roll;
-  U.rolls.push(res.roll);if(U.rolls.length>2500)U.rolls.splice(0,500);
+  diagUpdate(U,res.roll);U.rolls.push(res.roll);if(U.rolls.length>2500)U.rolls.splice(0,500);
   if(U.bets%25===0)refreshDrift(U);
 }
+/* ---- detectores de sequência: usam a distribuição inteira do roll, muito mais sensíveis que o EV de um braço ---- */
+function diagUpdate(U,roll){
+  const d=U.dg||(U.dg={n:0,bins:new Array(100).fill(0),ac:new Array(9).fill(0),last:[]});
+  const x=(roll-50)/28.8675;d.n++;d.bins[Math.min(99,Math.floor(roll))]++;
+  for(let k=1;k<=8;k++)if(d.last.length>=k)d.ac[k]+=x*d.last[d.last.length-k];
+  d.last.push(x);if(d.last.length>8)d.last.shift()}
+function diagStats(U){
+  const d=U.dg;if(!d||d.n<500)return{n:d?d.n:0,chiZ:0,acZ:0,lag:0,flag:false};
+  const ex=d.n/100;let chi=0;for(const o of d.bins)chi+=(o-ex)**2/ex;const df=99;
+  const chiZ=(Math.cbrt(chi/df)-(1-2/(9*df)))/Math.sqrt(2/(9*df));      // Wilson–Hilferty: χ² → z
+  let acZ=0,lag=0;for(let k=1;k<=8;k++){const z=d.ac[k]/Math.sqrt(Math.max(1,d.n-k));if(Math.abs(z)>Math.abs(acZ)){acZ=z;lag=k}}
+  return{n:d.n,chiZ,acZ,lag,flag:chiZ>4||Math.abs(acZ)>4.5}}   // 4,5 ≈ Bonferroni sobre 8 lags
 function refreshDrift(U){const w=U.rolls.slice(-400);if(w.length<100){return}
   ARMS.forEach(a=>{const[lo,hi]=dice.zone(a.target,a.side);let c=0;for(const r of w)if(r>=lo&&r<=hi)c++;U.drift[a.i]=a.chance/100-c/w.length})}
 function refreshEdge(U){U.edge=bestZ(U);U.risk=U.edge.z>=POL.zEdge?1:.25}
@@ -193,4 +206,4 @@ function selfTest(){
 
 
 if(typeof module!=="undefined"&&module.exports)module.exports={VER,POL,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,refreshEdge,evolve,genReady,selfTest,cachedTest,
-  bestZ,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};
+  bestZ,diagStats,simTick,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};

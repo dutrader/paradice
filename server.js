@@ -15,6 +15,7 @@ const ENDPOINT = process.env.UPSTREAM || "https://api.paradice.in/api.php";
 const PORT = process.env.PORT || 3000;
 const DATA = process.env.DATA_DIR || path.join(__dirname, "data");
 const FILE = path.join(DATA, "state.json");
+if (process.env.MAX_ROLLS_PER_SEC) POL.maxRps = +process.env.MAX_ROLLS_PER_SEC;
 if (process.env.TRAIN_DELAY_MS) POL.trainDelay = +process.env.TRAIN_DELAY_MS;   // só para testes
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -44,7 +45,7 @@ const log = (m, c) => HOOK.log(m, c);
 /* ---------- estado do robô ---------- */
 const B = { token: "", consent: false, running: false, phase: "idle", status: "aguardando o Bet Token", login: "",
   wallets: {}, walletsAt: 0, tradeCur: null, tradeStart: 0, tradePeak: 0, loopId: 0, beat: 0, fails: 0, delay: POL.trainDelay,
-  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, tu: disk.tu || {} };
+  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], batch: 1, batchOff: false, batchBad: 0, okStreak: 0, tu: disk.tu || {} };
 const stat = c => (B.stat[c] = B.stat[c] || { bets: 0, wagered: 0, pnl: 0 });
 
 function loadU() {
@@ -62,7 +63,7 @@ function classify(msg, status) {
   if (/min(imum)?\b|too (low|small)|amount|bet.*(low|small)/i.test(msg)) return "amount";
   return "transient";
 }
-async function gql(query, variables) {
+async function gqlRaw(query, variables) {
   const t0 = Date.now(); let res, txt;
   try {
     res = await fetch(ENDPOINT, { method: "POST", signal: AbortSignal.timeout(20000),
@@ -72,8 +73,16 @@ async function gql(query, variables) {
   } catch (e) { throw new ApiError("transient", e.name === "TimeoutError" ? "tempo esgotado (20s)" : "rede: " + e.message); }
   B.lat = Date.now() - t0;
   let json; try { json = JSON.parse(txt); } catch { throw new ApiError("transient", "resposta não-JSON (HTTP " + res.status + ")", res.status); }
-  if (json.errors?.length) { const m = json.errors[0].message || "erro GraphQL"; throw new ApiError(classify(m, res.status), m, res.status); }
-  if (!res.ok) throw new ApiError(classify("", res.status), "HTTP " + res.status, res.status);
+  return { json, res };
+}
+function errOf(json, res) {
+  if (json.errors?.length) { const m = json.errors[0].message || "erro GraphQL"; const e = new ApiError(classify(m, res.status), m, res.status); e.gql = true; return e; }
+  if (!res.ok) return new ApiError(classify("", res.status), "HTTP " + res.status, res.status);
+  return null;
+}
+async function gql(query, variables) {
+  const { json, res } = await gqlRaw(query, variables);
+  const e = errOf(json, res); if (e) throw e;
   return json.data;
 }
 const Q_ME = `query{me{id login wallets{currency balance}}}`;
@@ -87,14 +96,28 @@ async function refreshWallets() {
   for (const w of d.me.wallets || []) B.wallets[String(w.currency).toUpperCase()] = +w.balance;
   B.walletsAt = Date.now();
 }
-async function liveBet(U, amt, arm, cur) {
-  const d = await gql(M_ROLL, { number: +arm.target.toFixed(2), betAmount: +amt.toFixed(8), side: arm.side, currency: cur });
-  const b = d?.rollDice; if (!b) throw new ApiError("transient", "resposta sem rollDice");
+function parseBet(U, b, cur) {
   const w = b.user?.wallets?.find(w => String(w.currency).toUpperCase() === cur); if (w) B.wallets[cur] = +w.balance;
   const mult = +b.multiplier, bet = +b.betAmount, chance = dice.chance(+b.number, b.rollSide), f = mult * chance;
   if (Number.isFinite(f) && f > 50 && f < 150) { U.obsN++; U.obsFactor = U.obsFactor == null ? f : U.obsFactor * .95 + f * .05; }
   const win = !!b.win;
   return { roll: +b.roll, target: +b.number, side: b.rollSide, win, bet, mult, profit: win ? +(bet * (mult - 1)).toFixed(8) : -bet };
+}
+async function liveBet(U, amt, arm, cur) {
+  const d = await gql(M_ROLL, { number: +arm.target.toFixed(2), betAmount: +amt.toFixed(8), side: arm.side, currency: cur });
+  const b = d?.rollDice; if (!b) throw new ApiError("transient", "resposta sem rollDice");
+  return parseBet(U, b, cur);
+}
+// Lote: várias apostas numa só requisição (mutações com alias rodam em ordem). Devolve os resultados que chegaram + o 1º erro, se houver.
+const FIELDS = "id roll number rollSide win betAmount winAmount multiplier chance game user{id login wallets{currency balance}}";
+async function liveBatch(U, bets, cur) {
+  const head = bets.map((_, i) => `$n${i}:Float!,$b${i}:Float!,$s${i}:RollSideEnum!`).join(",");
+  const body = bets.map((_, i) => `r${i}:rollDice(number:$n${i},betAmount:$b${i},side:$s${i},currency:$c){${FIELDS}}`).join(" ");
+  const vars = { c: cur }; bets.forEach((b, i) => { vars["n" + i] = +b.arm.target.toFixed(2); vars["b" + i] = +b.amt.toFixed(8); vars["s" + i] = b.arm.side; });
+  const { json, res } = await gqlRaw(`mutation batch($c:CurrencyEnum!,${head}){${body}}`, vars);
+  const out = [];
+  for (let i = 0; i < bets.length; i++) { const r = json.data?.["r" + i]; if (!r) break; out.push(parseBet(U, r, cur)); }
+  return { results: out, error: out.length < bets.length ? (errOf(json, res) || new ApiError("transient", "resposta de lote incompleta")) : null };
 }
 
 /* ---------- política 24/7: TREINO (PRDC, para sempre) ⇄ OPERAÇÃO (moeda real, só com vantagem validada) ---------- */
@@ -126,9 +149,10 @@ function decidePhase() {
   const U = B.U, now = Date.now();
   if (B.phase === "trade") return;
   // 1) candidato a vantagem: aparece quando a evidência geral cruza o limiar...
-  if (!U.cand && U.edge.z >= POL.zEdge && U.bets >= U.nextCandAt) {
+  const dgn = E.diagStats(U), thr = dgn.flag ? 3.0 : POL.zEdge;
+  if (!U.cand && U.edge.z >= thr && U.bets >= U.nextCandAt) {
     U.cand = { arm: U.edge.arm, ctx: U.edge.ctx, w: W(), at: U.bets };
-    log(`candidato a vantagem: ${E.armLabel(U.edge)} (z=${fmt(U.edge.z, 2)}). Validando em rolls NOVOS (${POL.validateN}).`, "i");
+    log(`candidato a vantagem${dgn.flag ? " (diagnóstico de sequência em alerta)" : ""}: ${E.armLabel(U.edge)} (z=${fmt(U.edge.z, 2)}). Validando em rolls NOVOS (${POL.validateN}).`, "i");
   }
   // 2) ...e só vira operação se se confirmar fora da amostra
   if (U.cand && U.cand.w.n >= POL.validateN) {
@@ -155,20 +179,42 @@ async function bump(U, e, cur, lastAmt) {
   U.minBets[cur] = nums.length ? Math.max(...nums) : Math.max(minBetOf(U, cur) * 4, lastAmt * 4);
   log(`aposta mínima de ${cur} ajustada para ${U.minBets[cur]} (${e.message})`, "i");
 }
+function note(n) { const t = Date.now(); B.win.push([t, n]); while (B.win.length && t - B.win[0][0] > 30000) B.win.shift(); }
+function rate() { if (!B.win.length) return 0; const span = Math.max(3000, Date.now() - B.win[0][0]); return B.win.reduce((s, x) => s + x[1], 0) / (span / 1000); }
 async function trainStep() {
   const U = B.U, cur = B.trainCur, alive = U.agents.filter(a => !a.dead);
   if (!alive.length) { evolve(U); return 0; }
-  const a = alive[U.rr++ % alive.length], arm = a.chooseArm(U);
   const amt = minBetOf(U, cur);                   // treino: aposta mínima (o roll ensina igual, a perda esperada é desprezível)
   U.lastAmt = amt;
-  const res = await liveBet(U, amt, arm, cur);
-  B.amountFix = 0;
-  U.scale = a.stake(U, arm, a.bank) / res.bet;   // banca virtual evolui com a aposta que a REGRA do agente faria (flat, bold, martingale…)
-  settle(U, a, arm, res); record(cur, res);
-  refreshEdge(U); if (genReady(U)) evolve(U);
-  B.delay = Math.max(POL.trainDelay, B.delay * .9);
-  B.status = `treinando em ${cur}${cur === POL.trainCur ? "" : " (aposta mínima, orçamento 24h)"} · ${U.bets} rolls · melhor z ${fmt(U.edge.z, 2)} (limiar ${POL.zEdge})` + (U.cand ? ` · validando candidato ${U.cand.w.n}/${POL.validateN}` : "");
-  return B.delay;
+  const K = B.batchOff ? 1 : B.batch, bets = [];
+  for (let i = 0; i < K; i++) { const a = alive[U.rr++ % alive.length]; bets.push({ a, arm: a.chooseArm(U), amt }); }
+  let results, error = null;
+  if (K === 1) { try { results = [await liveBet(U, amt, bets[0].arm, cur)]; } catch (e) { results = []; error = e; } }
+  else ({ results, error } = await liveBatch(U, bets, cur));
+  for (let i = 0; i < results.length; i++) {      // processa na ordem em que o servidor sorteou (contexto do roll anterior preservado)
+    const { a, arm } = bets[i], res = results[i];
+    U.scale = a.stake(U, arm, a.bank) / res.bet;  // banca virtual evolui com a aposta que a REGRA do agente faria
+    settle(U, a, arm, res); record(cur, res);
+    refreshEdge(U); if (genReady(U)) evolve(U);
+  }
+  note(results.length);
+  if (error) {                                    // resultados parciais já foram contabilizados; agora trata o erro
+    if (K > 1) {
+      if (error.kind === "rate") B.batch = Math.max(1, B.batch >> 1);
+      else if (error.gql && error.kind === "transient" && results.length === 0) {   // lote recusado ≠ falha de rede: recua sem espera
+        B.batch = Math.max(1, B.batch >> 1);
+        if (++B.batchBad >= 2) { B.batchOff = true; B.batch = 1; log(`a API não aceitou apostas em lote (${error.message}); sigo com 1 por requisição`, "i"); }
+        return 0;
+      }
+    }
+    throw error;
+  }
+  if (K > 1) B.batchBad = 0;
+  if (!B.batchOff && ++B.okStreak >= 3 && B.batch < POL.maxBatch) { B.batch = Math.min(POL.maxBatch, B.batch * 2); B.okStreak = 0; }
+  B.delay = B.delay < 20 ? POL.trainDelay : B.delay * .9;
+  B.status = `treinando em ${cur}${cur === POL.trainCur ? "" : " (aposta mínima, orçamento 24h)"} · ${U.bets} rolls · ${fmt(rate(), 1)} rolls/s (lote ${K}) · melhor z ${fmt(U.edge.z, 2)} (limiar ${POL.zEdge})` + (U.cand ? ` · validando candidato ${U.cand.w.n}/${POL.validateN}` : "");
+  const floor = Math.max(0, Math.round(1000 * results.length / POL.maxRps) - (B.lat || 0));   // teto de velocidade (MAX_ROLLS_PER_SEC)
+  return Math.max(B.delay, floor);
 }
 async function tradeStep() {
   const U = B.U, c = U.cand, cur = B.tradeCur, arm = ARMS[c.arm], mb = minBetOf(U, cur);
@@ -208,7 +254,7 @@ async function onErr(e) {
     log(`${c} sem saldo para apostar — pausada por 1 h; ${B.trainCur ? "sigo treinando em " + B.trainCur : "aguardando"}`, "l"); return 500;
   }
   if (k === "amount") { await bump(U, e, B.phase === "trade" ? B.tradeCur : B.trainCur, U.lastAmt || 0); return 100; }
-  B.fails++; B.delay = Math.min(10000, B.delay * (k === "rate" ? 2 : 1.3));
+  B.fails++; B.okStreak = 0; B.delay = Math.min(10000, Math.max(200, B.delay) * (k === "rate" ? 2 : 1.3));
   const wait = Math.min(60000, 1000 * 2 ** Math.min(B.fails, 6));
   B.status = `${k === "rate" ? "limite de taxa" : "falha"}: ${e.message} — nova tentativa em ${Math.round(wait / 1000)}s (nº ${B.fails}); o robô não para`;
   log(B.status, "l"); return wait;
@@ -249,11 +295,11 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, tradeCur: B.tradeCur, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), batch: B.batchOff ? 1 : B.batch, batchOff: B.batchOff, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
-      minBets: U.minBets, vp: U.vp, vv: U.vv, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome },
+      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome },
     log: LOG.slice(0, 150) };
 }
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
