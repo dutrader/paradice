@@ -118,8 +118,12 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><span class="small muted">Melhor z (limiar 3.5)</span><b id="kZ">—</b></div>
     <div><span class="small muted" id="kPnlL">Resultado</span><b id="kPnl">—</b></div>
     <div><span class="small muted" id="kVolL">Volume apostado</span><b id="kVol">—</b></div>
+    <div><span class="small muted">Sessões no verde (todos os agentes)</span><b id="kSessW">—</b></div>
+    <div><span class="small muted">Resultado médio por sessão</span><b id="kSessM">—</b></div>
+    <div><span class="small muted">Banca virtual agregada (sem viés)</span><b id="kAgg">—</b></div>
   </div>
   <div id="verdict" class="verdict neutral">Aguardando…</div>
+  <p class="small muted" style="margin:10px 0 0">Os agentes jogam como apostadores profissionais: banca virtual própria, <b>sessões</b> com meta e limite de perda, e estilos (flat, bold, martingale, anti, d'Alembert, Kelly). A taxa de sessões no verde pode passar de 50%, mas é compensada por perdas maiores: o resultado médio por sessão e o agregado de <i>todos</i> os agentes (inclusive os descartados) é o número honesto. Os ROIs dos agentes sobreviventes têm viés de sobrevivência.</p>
   <h2 style="margin-top:14px">Resultado por moeda (desde o início da memória)</h2>
   <div id="byCur" class="small mono muted" style="margin-top:6px">—</div>
 </section>
@@ -208,6 +212,10 @@ function draw(){
   const c=ciOf(U.ret);$("kEV").textContent=U.ret.n>1?fmt(U.ret.mean*100,3)+"%":"—";
   $("kCI").textContent=c?`${fmt(c[0]*100,2)}% … ${fmt(c[1]*100,2)}%`:"—";
   $("kCtl").textContent=U.ctl.n>1?fmt(U.ctl.mean*100,3)+"%":"—";$("kZ").textContent=Number.isFinite(U.edge.z)?fmt(U.edge.z,2):"—";
+  const sa=U.sa||{n:0,won:0,sum:0};
+  $("kSessW").textContent=sa.n?`${fmt(sa.won/sa.n*100,1)}% (${sa.won}/${sa.n})`:"—";
+  const sm=$("kSessM");sm.textContent=sa.n?fmt(sa.sum/sa.n*100,2)+"%":"—";sm.style.color=sa.n?(sa.sum>=0?"var(--win)":"var(--lose)"):"";
+  const ag=$("kAgg");ag.textContent=U.vv>0?fmt(U.vp/U.vv*100,2)+"% do volume":"—";ag.style.color=U.vv>0?(U.vp>=0?"var(--win)":"var(--lose)"):"";
   const cur=S.phase==="trade"&&S.tradeCur?S.tradeCur:tc,dc=cur===POL.trainCur?4:8,ps=(S.stat||{})[cur];
   $("kPnlL").textContent="Resultado em "+cur;$("kVolL").textContent="Volume em "+cur;
   const pe=$("kPnl");pe.textContent=ps?(ps.pnl>0?"+":"")+fmt(ps.pnl,dc):"0";pe.style.color=!ps||ps.pnl===0?"":(ps.pnl>0?"var(--win)":"var(--lose)");
@@ -237,7 +245,8 @@ function renderAgents(U){
     <h3><span>${a.name}</span><span class="mono">${fmt(a.bank,0)}</span></h3>
     <div class="g"><span>regra <b>${a.g.rule}</b></span><span>stake <b>${(a.g.stakeFrac*100).toFixed(2)}%</b></span>
     <span>chance <b>${a.g.chanceMin}–${a.g.chanceMax}</b></span><span>ctx <b>${a.g.ctx?"sim":"não"}</b></span>
-    <span>score <b>${fmt(a.score,3)}</b></span><span>apostas <b>${a.bets}</b></span></div>
+    <span>score <b>${fmt(a.score,3)}</b></span><span>apostas <b>${a.bets}</b></span>
+    <span>sessões <b>${a.sess?a.sess.won+"/"+a.sess.n:"—"}</b></span><span>meta/stop <b>+${Math.round((a.g.target||0)*100)}/−${Math.round((a.g.stop||0)*100)}%</b></span></div>
     <canvas data-id="${a.id}" width="260" height="34"></canvas>
     <div style="margin-top:4px">${a.gov?'<span class="tag">gov</span>':""}${a.dead?'<span class="tag">quebrado</span>':""}</div></div>`).join("");
   document.querySelectorAll("#agents canvas").forEach(cv=>{const a=U.agents.find(x=>x.id==cv.dataset.id);if(!a)return;

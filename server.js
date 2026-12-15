@@ -163,7 +163,7 @@ async function trainStep() {
   U.lastAmt = amt;
   const res = await liveBet(U, amt, arm, cur);
   B.amountFix = 0;
-  U.scale = (a.bank * a.g.stakeFrac) / res.bet;   // banca virtual do agente evolui como se tivesse apostado sua fração
+  U.scale = a.stake(U, arm, a.bank) / res.bet;   // banca virtual evolui com a aposta que a REGRA do agente faria (flat, bold, martingale…)
   settle(U, a, arm, res); record(cur, res);
   refreshEdge(U); if (genReady(U)) evolve(U);
   B.delay = Math.max(POL.trainDelay, B.delay * .9);
@@ -253,7 +253,7 @@ function snapshot() {
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
-      minBets: U.minBets, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome },
+      minBets: U.minBets, vp: U.vp, vv: U.vv, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome },
     log: LOG.slice(0, 150) };
 }
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
