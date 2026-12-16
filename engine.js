@@ -26,8 +26,7 @@ function bookPick(book,tier){const keys=Object.keys(book[tier]||{}),b=book[tier]
   const fresh=()=>[pick(ALTS),Math.max(1,Math.round(Math.exp(1.5+1.3*randn())))];
   if(!keys.length||Math.random()<.1)return fresh();
   let best=-Infinity,k=null;
-  for(const q of keys){const x=b[q],v=x.sum/(x.n+5)+randn()/Math.sqrt(x.n+5);if(v>best){best=v;k=q}}
-  if(randn()/Math.sqrt(5)>best)return fresh();   // nada do que conhece convence: cria outra
+  for(const q of keys){const x=b[q],v=x.sum/(x.n+2)+.3*randn()/Math.sqrt(x.n+2);if(v>best){best=v;k=q}}
   let[s,d]=k.split("|");d=+d;
   if(Math.random()<.25)d=Math.max(1,Math.round(d*Math.exp(.5*randn())));   // experimenta usar um pouco mais ou um pouco menos
   return[s,d]}
@@ -53,7 +52,7 @@ function mkU(name,o){return Object.assign({name,live:false,factor:99,bias:0,agen
   shared:zeroStats(),sharedC:[zeroStats(),zeroStats()],prev:null,lastRoll:null,seq:0,ret:W(),ctl:W(),diff:W(),late:W(),lateCtl:W(),lateDiff:W(),collectLate:false,
   rolls:[],drift:ARMS.map(()=>0),bets:0,wagered:0,pnl:0,obsFactor:null,obsN:0,minBet:.1,startBalance:null,balance:null,
   hp:{selRate:POL.selRate,mutBase:POL.mutBase,genEvery:POL.genEvery},meta:null,
-  scale:1,edge:{z:-Infinity,arm:-1},risk:.25,bestGenome:null,peakPnl:0,rr:0,cand:null,nextCandAt:0,noTradeUntil:0,minBets:{},vp:0,vv:0,as:{},coinMin:1e-8,sa:{n:0,won:0,sum:0},dg:{n:0,bins:new Array(100).fill(0),ac:new Array(9).fill(0),last:[]}},o||{})}
+  scale:1,edge:{z:-Infinity,arm:-1},risk:.25,bestGenome:null,peakPnl:0,rr:0,cand:null,nextCandAt:0,noTradeUntil:0,minBets:{},vp:0,vv:0,vg:0,vn:0,fit:2,as:{},coinMin:1e-8,sa:{n:0,won:0,sum:0},dg:{n:0,bins:new Array(100).fill(0),ac:new Array(9).fill(0),last:[]}},o||{})}
 const F=U=>(U.live&&U.obsN>=3&&U.obsFactor)?U.obsFactor:U.factor;
 
 function bestZ(U){let z=-Infinity,arm=-1,ctx=-1,zg=-Infinity,zc=-Infinity;
@@ -91,6 +90,15 @@ function postStats(U,i,s){const arm=ARMS[i],n0=POL.priorN,f=F(U),p=arm.chance/10
   const pv=Math.max(1e-6,p*(m-1)**2+(1-p)-mu0*mu0),mean=(n0*mu0+s.sum)/(n0+s.n);
   const sv=s.n>1?Math.max(1e-6,s.sq/s.n-(s.sum/s.n)**2):pv,v=(n0*pv+s.n*sv)/(n0+s.n);
   return{mean,var:v,se:Math.sqrt(v/(n0+s.n))}}
+/* ---- nota de uma decisão: crescimento ESPERADO da banca (log), pesando vitória e derrota pela probabilidade ----
+   Não depende de ter ganhado ou perdido desta vez, então a evolução não seleciona sorte. A probabilidade é a medida
+   nos rolls reais, puxada para a teórica enquanto há poucos dados: se o dado tiver uma falha, ela aparece aqui. */
+function growthOf(U,res,frac){
+  const f=F(U),ch=Math.round(f/res.mult*100)/100,arm=res.side&&ARMS.find(x=>x.side===res.side&&x.chance===ch);
+  let p=ch/100;
+  if(arm){const c=ctxOf(U),s=c>=0?U.sharedC[c][arm.i]:U.shared[arm.i],   // condicionada ao roll anterior: pega também dependência entre rolls
+      m=f/ch,wins=(s.sum+s.n)/m,k=5000;p=clamp((wins+k*p)/(s.n+k),1e-4,.9999)}
+  const x=clamp(frac,0,.99);return p*Math.log(1+x*(res.mult-1))+(1-p)*Math.log(1-x)}
 /* ---- agente ---- */
 class Agent{
   constructor(id,g,bank){this.id=id;this.g=g;this.name="A"+id;this.color=PALETTE[id%PALETTE.length];
@@ -102,7 +110,7 @@ class Agent{
   get strat(){return this.cur||this.g.alt||"livre"}
   static from(o){const g=Object.assign({target:.2,stop:.2,alt:"livre",altEvery:1,cutA:3,cutB:5},o.g),x=Object.assign(new Agent(o.id,g,o.start),o);x.g=g;x.sess=o.sess||{won:0,lost:0,n:0};x.sw=o.sw||W();x.sstart=o.sstart||o.bank||o.start;return x}
   get score(){if(this.dead||this.bank<=0)return -Infinity;if(this.rs.n<10)return -1;
-    const base=this.rs.mean-wSE(this.rs);return this.sw.n>=5?base+.25*(this.sw.mean-wSE(this.sw)):base}
+    return (this.rs.mean-wSE(this.rs))*1000}
   get winRate(){return this.sess.n?this.sess.won/this.sess.n:null}
   post(U,i,c=-1){return postStats(U,i,(this.g.ctx&&c>=0)?U.sharedC[c][i]:U.shared[i])}
   // chance exigida pela alternância (null = livre). Chance menor = multiplicador maior.
@@ -138,19 +146,20 @@ class Agent{
       this.gov=ub<0;if(this.gov)st*=.25}
     st*=U.risk;   // sem evidência estatística de vantagem → aposta pequena
     return clamp(st,U.minBet,g.rule==="bold"?Math.max(U.minBet,ref):Math.max(U.minBet,ref*POL.vCap))}
-  learn(U,res,noAlt){const r=res.profit/res.bet;welford(this.rs,r);this.since++;
+  learn(U,res,noAlt){const r=res.profit/res.bet;this.since++;let gc=0;
+    const gp=growthOf(U,res,res.bet/this.bank);welford(this.rs,gp);U.vg=(U.vg||0)+gp;U.vn=(U.vn||0)+1;
     if(!noAlt){const s=(U.as||(U.as={}))[this.strat]||(U.as[this.strat]={n:0,vp:0,vv:0});s.n++;s.vp+=res.profit;s.vv+=res.bet}
     if(!noAlt&&this.run&&this.coin>0){   // mesma fração de banca, aplicada ao saldo em moeda, respeitando a aposta mínima
-      const cb=Math.min(this.coin,Math.max(U.coinMin,r8(res.bet/this.bank*this.coin)));this.coin=Math.max(0,r8(this.coin+cb*r))}
+      const cb=Math.min(this.coin,Math.max(U.coinMin,r8(res.bet/this.bank*this.coin)));gc=growthOf(U,res,cb/this.coin);this.coin=Math.max(0,r8(this.coin+cb*r))}
     this.bets++;this.bank+=res.profit*U.scale;this.wagered+=res.bet;
     if(res.win){this.winStreak++;this.lossStreak=0;this.unit=Math.max(0,this.unit-1)}else{this.lossStreak++;this.winStreak=0;this.unit++}
     this.peak=Math.max(this.peak,this.bank);this.maxDD=Math.max(this.maxDD,1-this.bank/this.peak);
     if(this.bets%5===0){this.hist.push(this.bank/this.start);if(this.hist.length>300)this.hist.shift()}
     const up=this.sstart*(1+this.g.target),dn=this.sstart*(1-this.g.stop);
     if(this.bank>=up||this.bank<=dn){this.sess.n++;this.bank>=up?this.sess.won++:this.sess.lost++;welford(this.sw,this.bank/this.sstart-1);if(U.sa){U.sa.n++;if(this.bank>=up)U.sa.won++;U.sa.sum+=this.bank/this.sstart-1}this.sstart=this.bank}
-    if(!noAlt&&this.run){const u=this.run;u.n++;
+    if(!noAlt&&this.run){const u=this.run;u.n++;u.g=(u.g||0)+gc;
       // terminou o período que o próprio agente escolheu: anota como foi e decide de novo, podendo repetir
-      if(u.n>=u.d||this.coin<U.coinMin){bookAdd(this.book,u.t,this.cur,u.d,Math.log(Math.max(this.coin,U.coinMin)/u.c0));this.startRun(U)}}
+      if(u.n>=u.d||this.coin<U.coinMin){bookAdd(this.book,u.t,this.cur,u.d,1+Math.tanh(u.g/u.n*300));this.startRun(U)}}
     if(this.bank<this.start*.4)this.dead=true}
 }
 
@@ -168,16 +177,16 @@ function genReady(U){const pop=U.agents.filter(a=>!a.dead),ge=HP(U).genEvery;ret
 const HP_SET=[{selRate:.4,mutBase:.12,genEvery:60},{selRate:.5,mutBase:.2,genEvery:40},{selRate:.3,mutBase:.08,genEvery:100},
   {selRate:.4,mutBase:.15,genEvery:30},{selRate:.5,mutBase:.1,genEvery:150},{selRate:.25,mutBase:.25,genEvery:60}];
 function metaStep(U){
-  const m=U.meta||(U.meta={arm:0,gens:0,ep:0,vp0:U.vp||0,vv0:U.vv||0,cfg:HP_SET.map(c=>({...c})),st:HP_SET.map(()=>({n:0,mean:0}))});
+  const m=U.meta||(U.meta={arm:0,gens:0,ep:0,vp0:U.vg||0,vv0:U.vn||0,cfg:HP_SET.map(c=>({...c})),st:HP_SET.map(()=>({n:0,mean:0}))});
   if(++m.gens<POL.metaEpoch)return;
-  const dv=(U.vv||0)-m.vv0,r=dv>0?((U.vp||0)-m.vp0)/dv:0,s=m.st[m.arm];s.n++;s.mean+=(r-s.mean)/s.n;m.ep++;
+  const dv=(U.vn||0)-m.vv0,r=dv>0?clamp(((U.vg||0)-m.vp0)/dv*50,-.2,.2):0,s=m.st[m.arm];s.n++;s.mean+=(r-s.mean)/s.n;m.ep++;
   // o próprio conjunto de configurações evolui: a cada 8 épocas a pior (com ≥2 amostras) é trocada por uma mutação da melhor
   if(m.ep%8===0){let bi=0,wi=-1;m.st.forEach((x,i)=>{if(x.mean>m.st[bi].mean)bi=i;if(x.n>=2&&(wi<0||x.mean<m.st[wi].mean))wi=i});
     if(wi>=0&&wi!==bi){const b=m.cfg[bi];m.cfg[wi]={selRate:+clamp(b.selRate+randn()*.05,.2,.6).toFixed(3),mutBase:+clamp(b.mutBase*Math.exp(randn()*.3),.04,.35).toFixed(3),genEvery:Math.round(clamp(b.genEvery*Math.exp(randn()*.3),20,250))};m.st[wi]={n:0,mean:0};
       logLine(`meta-aprendizado: config #${wi} descartada e substituída por mutação da #${bi}`,"i")}}
   let best=-Infinity,pk=0;m.st.forEach((x,i)=>{const sc=x.mean+(.05/Math.sqrt(x.n+1))*randn();if(sc>best){best=sc;pk=i}});
-  m.arm=pk;m.gens=0;m.vp0=U.vp||0;m.vv0=U.vv||0;U.hp={...m.cfg[pk]};
-  logLine(`meta-aprendizado: época com retorno ${fmt(r*100,2)}% do volume · próxima config #${pk} (seleção ${U.hp.selRate}, mutação ${U.hp.mutBase}, ${U.hp.genEvery} lances/geração)`)}
+  m.arm=pk;m.gens=0;m.vp0=U.vg||0;m.vv0=U.vn||0;U.hp={...m.cfg[pk]};
+  logLine(`meta-aprendizado: época com nota ${fmt(r,4)} · próxima config #${pk} (seleção ${U.hp.selRate}, mutação ${U.hp.mutBase}, ${U.hp.genEvery} lances/geração)`)}
 function resetAgent(U,a){a.bank=a.start;a.peak=a.start;a.maxDD=0;a.hist=[1];a.dead=false;a.bets=0;a.wagered=0;
   a.winStreak=a.lossStreak=a.unit=0;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false;a.sess={won:0,lost:0,n:0};a.sw=W();a.sstart=a.start;a.cur=null;a.run=null;a.coin=null}
 function evolve(U){

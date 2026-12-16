@@ -224,7 +224,7 @@ function draw(){
   $("kCand").textContent=U.cand?`${armLabel({arm:U.cand.arm,ctx:U.cand.ctx})} · ${U.cand.w.n}/${POL.validateN}`:"nenhum";
   const cd=U.noTradeUntil>Date.now()?` (cooldown até ${new Date(U.noTradeUntil).toLocaleTimeString("pt-BR")})`:"";
   $("kTrade").textContent=trade?`${S.tradeCur} ativa`:(S.consent?"liberada se validar":"bloqueada (sem consentimento)")+cd;
-  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" jogadas/s (alvo: 1 a cada "+POL.betInterval+" ms)":"—";
+  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" jogadas/s (ritmo atual: 1 a cada "+(S.gap||POL.betInterval)+" ms)":"—";
   const dg=diagStats(U);$("kChi").textContent=dg.n>=500?fmt(dg.chiZ,2)+" (alerta > 4)":"coletando…";
   $("kAc").textContent=dg.n>=500?`${fmt(dg.acZ,2)} · lag ${dg.lag} (alerta > 4,5)`:"coletando…";
   const fl=$("kFlag");fl.textContent=dg.n<500?"—":(dg.flag?"PADRÃO DETECTADO":"nenhum (rolls parecem aleatórios)");fl.style.color=dg.flag?"var(--warn)":"";
@@ -263,10 +263,11 @@ function renderEvol(U){
   $("evBody").style.display=h.length?"":"none";
   if(!h.length){v.className="verdict neutral";v.textContent=`Coletando a primeira medição (${ev?ev.n:0}/300 pares)…`;return}
   const last=h.slice(-5),av=(k,f)=>last.reduce((s,x)=>s+x[k][f],0)/last.length,p=x=>fmt(x*100,1)+"%";
-  const tb=av("t","broke"),rb=av("r","broke"),se=Math.sqrt((tb*(1-tb)+rb*(1-rb))/(300*last.length))*2;
+  const tb=av("t","broke"),rb=av("r","broke"),df=last.map(x=>x.r.broke-x.t.broke),md=rb-tb,
+    se=last.length>1?Math.sqrt(df.reduce((s,x)=>s+(x-md)**2,0)/(last.length-1)/last.length):1;
   if(h.length<3){v.className="verdict neutral";v.textContent=`Primeiros números chegando (${h.length}/3 medições para dar um veredito).`}
-  else if(rb-tb>Math.max(.02,3*se)){v.className="verdict ok";v.textContent=`Os agentes treinados estão melhores: quebram ${p(tb)} das vezes, contra ${p(rb)} dos aleatórios.`}
-  else if(tb-rb>Math.max(.02,3*se)){v.className="verdict bad";v.textContent=`Os agentes treinados estão piores que os aleatórios: quebram ${p(tb)} das vezes, contra ${p(rb)}.`}
+  else if(rb-tb>Math.max(.015,2.5*se)){v.className="verdict ok";v.textContent=`Os agentes treinados estão melhores: quebram ${p(tb)} das vezes, contra ${p(rb)} dos aleatórios.`}
+  else if(tb-rb>Math.max(.015,2.5*se)){v.className="verdict bad";v.textContent=`Os agentes treinados estão piores que os aleatórios: quebram ${p(tb)} das vezes, contra ${p(rb)}.`}
   else{v.className="verdict neutral";v.textContent=`Ainda sem diferença clara entre treinados (${p(tb)}) e aleatórios (${p(rb)}).`}
   const row=(t,f,fm)=>`<div><span class="small muted">${t}</span><b><span style="color:#4ceccd">${fm(av("t",f))}</span> · <span style="color:#f0b23c">${fm(av("r",f))}</span></b></div>`;
   $("evTable").innerHTML=row("Quebrou","broke",p)+row("Jogadas que durou","bets",x=>fmt(x,0))+row("Saldo no final","left",p)+row("Aposta média (% da banca)","stake",x=>fmt(x*100,2)+"%");

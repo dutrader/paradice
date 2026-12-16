@@ -27,7 +27,7 @@ STORE.get = k => disk[k] ?? null;
 STORE.set = (k, v) => { disk[k] = v; dirty = true; };
 function persist() {
   if (B.U) disk.U = B.U;
-  disk.stat = B.stat; disk.tu = B.tu; disk.v = E.VER;
+  disk.gap = B.gap; disk.stat = B.stat; disk.tu = B.tu; disk.v = E.VER;
   if (B.phase === "trade") disk.trade = { cur: B.tradeCur, start: B.tradeStart, peak: B.tradePeak };
   try { fs.writeFileSync(FILE + ".tmp", JSON.stringify(disk)); fs.renameSync(FILE + ".tmp", FILE); dirty = false; } catch (e) { console.error("persist:", e.message); }
 }
@@ -46,12 +46,20 @@ const log = (m, c) => HOOK.log(m, c);
 /* ---------- estado do robô ---------- */
 const B = { token: "", consent: false, running: false, phase: "idle", status: "aguardando o Bet Token", login: "",
   wallets: {}, walletsAt: 0, tradeCur: null, tradeStart: 0, tradePeak: 0, loopId: 0, beat: 0, fails: 0, delay: POL.trainDelay,
-  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], tu: disk.tu || {} };
+  lat: null, gap: disk.gap || POL.betInterval, clean: 0, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], tu: disk.tu || {} };
 const stat = c => (B.stat[c] = B.stat[c] || { bets: 0, wagered: 0, pnl: 0 });
 
 function loadU() {
   const o = disk.U;
-  if (o && o.agents && o.agents.length) { const U = Object.assign(mkU("live"), o); U.agents = o.agents.map(Agent.from); U.live = true; return U; }
+  if (o && o.agents && o.agents.length) {
+    const U = Object.assign(mkU("live"), o); U.agents = o.agents.map(Agent.from); U.live = true;
+    if (o.fit !== 2) {   // memória da versão anterior: mantém rolls, z e genomas; zera notas e cadernos (critério antigo) e o EV (conta antiga arredondava)
+      for (const a of U.agents) { a.rs = W(); a.book = {}; a.run = null; }
+      U.fit = 2; U.lastBest = -1; U.meta = null; U.ev = null; U.ret = W(); U.ctl = W(); U.diff = W(); B.stat = {};
+      log(`memória atualizada para o novo aprendizado: ${U.bets} rolls mantidos`, "w");
+    }
+    return U;
+  }
   const U = mkU("live"); U.live = true; buildSwarm(U); return U;
 }
 
@@ -60,7 +68,7 @@ class ApiError extends Error { constructor(kind, msg, status) { super(msg); this
 function classify(msg, status) {
   if (status === 401 || status === 403 || /token|unauthor|authenticat|forbidden|permission|expired/i.test(msg)) return "auth";
   if (/insufficient|not enough|balance|funds/i.test(msg)) return "funds";
-  if (status === 429 || /rate|too many|throttl/i.test(msg)) return "rate";
+  if (status === 429 || /rate|too many|throttl|slow.?down/i.test(msg)) return "rate";
   if (/min(imum)?\b|too (low|small)|amount|bet.*(low|small)/i.test(msg)) return "amount";
   return "transient";
 }
@@ -102,7 +110,7 @@ function parseBet(U, b, cur) {
   const mult = +b.multiplier, bet = +b.betAmount, chance = dice.chance(+b.number, b.rollSide), f = mult * chance;
   if (Number.isFinite(f) && f > 50 && f < 150) { U.obsN++; U.obsFactor = U.obsFactor == null ? f : U.obsFactor * .95 + f * .05; }
   const win = !!b.win;
-  return { roll: +b.roll, target: +b.number, side: b.rollSide, win, bet, mult, profit: win ? +(bet * (mult - 1)).toFixed(8) : -bet };
+  return { roll: +b.roll, target: +b.number, side: b.rollSide, win, bet, mult, profit: win ? bet * (mult - 1) : -bet };   // sem arredondar: com aposta de 1e-8, arredondar zerava os ganhos de multiplicador baixo
 }
 async function liveBet(U, amt, arm, cur) {
   const d = await gql(M_ROLL, { number: +arm.target.toFixed(2), betAmount: +amt.toFixed(8), side: arm.side, currency: cur });
@@ -189,7 +197,7 @@ async function trainStep() {
       if (ag.dead) continue;
       const arm = ag.chooseArm(U), vamt = ag.stake(U, arm, ag.bank);
       const win = dice.wins(res.roll, arm.target, arm.side), m = E.F(U) / arm.chance;
-      const vres = { roll: res.roll, win, bet: vamt, mult: m, profit: win ? vamt * (m - 1) : -vamt };
+      const vres = { roll: res.roll, side: arm.side, win, bet: vamt, mult: m, profit: win ? vamt * (m - 1) : -vamt };
       ag.learn(U, vres); U.vp = (U.vp || 0) + vres.profit; U.vv = (U.vv || 0) + vres.bet;
     }
     E.observe(U, res); record(cur, res);          // parte compartilhada (contrafactual, detectores, IC) conta UMA vez por roll real
@@ -198,7 +206,8 @@ async function trainStep() {
   note(results.length);
   B.delay = B.delay < 20 ? POL.trainDelay : B.delay * .9;
   B.status = `treinando em ${cur}${cur === POL.trainCur ? "" : " (aposta mínima, orçamento 24h)"} · ${U.bets} rolls · ${fmt(rate(), 1)} rolls/s · melhor z ${fmt(U.edge.z, 2)} (limiar ${POL.zEdge})` + (U.cand ? ` · validando candidato ${U.cand.w.n}/${POL.validateN}` : "");
-  return Math.max(B.delay, POL.betInterval - (Date.now() - t0));   // desconta o tempo que a requisição já levou
+  paceOk();
+  return Math.max(B.delay, B.gap - (Date.now() - t0));   // desconta o tempo que a requisição já levou
 }
 // Operação real: olha o saldo da moeda, classifica (cada agente com os próprios cortes) e pega a melhor
 // combinação estratégia + nº de jogadas que algum agente aprendeu para essa faixa. Ao fim do período, decide de novo.
@@ -241,10 +250,18 @@ async function tradeStep() {
   if (pnl <= -B.tradeStart * POL.lossBudget) exitTrade(`stop-loss (${fmt(pnl, 8)})`);
   else if (B.tradePeak >= B.tradeStart * POL.lockStart && pnl < B.tradePeak * POL.lockKeep) exitTrade(`trava de lucro (pico ${fmt(B.tradePeak, 8)})`);
   else if (c.w.n >= POL.fadeN && z < POL.fadeZ) exitTrade(`a vantagem sumiu (z=${fmt(z, 2)})`);
-  return Math.max(B.delay, POL.betInterval - (Date.now() - t0));
+  paceOk();
+  return Math.max(B.delay, B.gap - (Date.now() - t0));
 }
 function record(cur, res) { const s = stat(cur); s.bets++; s.wagered += res.bet; s.pnl += res.profit; }
 
+// Ritmo autoajustável: o site pediu para ir mais devagar → aumenta o intervalo; muito tempo sem reclamação → tenta um pouco mais rápido.
+function paceOk() { if (++B.clean >= 400) { B.clean = 0; B.gap = Math.max(POL.betInterval, Math.round(B.gap * .97)); } }
+function paceSlow() {
+  B.clean = 0; B.gap = Math.min(3000, Math.round(Math.max(B.gap, (B.lat || 0), POL.betInterval) * 1.2));
+  B.status = `o site pediu para ir mais devagar: ajustei para 1 jogada a cada ${B.gap} ms`;
+  log(B.status, "i"); return Math.max(1000, B.gap);
+}
 async function step() {
   const U = B.U;
   if (!ST.running && (!ST.result || Date.now() - ST.result.ts > 864e5)) { ST.promise = null; selfTest(); }   // renova o autoteste a cada 24 h
@@ -262,9 +279,10 @@ async function onErr(e) {
     log(`${c} sem saldo para apostar — pausada por 1 h; ${B.trainCur ? "sigo treinando em " + B.trainCur : "aguardando"}`, "l"); return 500;
   }
   if (k === "amount") { await bump(U, e, B.phase === "trade" ? B.tradeCur : B.trainCur, U.lastAmt || 0); return 100; }
-  B.fails++; B.delay = Math.min(10000, Math.max(200, B.delay) * (k === "rate" ? 2 : 1.3));
+  if (k === "rate") return paceSlow();
+  B.fails++; B.delay = Math.min(10000, Math.max(200, B.delay) * 1.3);
   const wait = Math.min(60000, 1000 * 2 ** Math.min(B.fails, 6));
-  B.status = `${k === "rate" ? "limite de taxa" : "falha"}: ${e.message} — nova tentativa em ${Math.round(wait / 1000)}s (nº ${B.fails}); o robô não para`;
+  B.status = `falha: ${e.message} — nova tentativa em ${Math.round(wait / 1000)}s (nº ${B.fails}); o robô não para`;
   log(B.status, "l"); return wait;
 }
 async function mainLoop(id) {
@@ -303,7 +321,7 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
