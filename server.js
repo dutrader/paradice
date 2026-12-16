@@ -121,9 +121,12 @@ function loadU() {
       for (const a of U.agents) a.since = 0;
       log(`evolução recalibrada: ${POL.genEvery} lances por geração`, "w");
     }
+    if (!o.pct) {   // metade dos agentes começa a testar progressões percentuais já
+      U.pct = 1; U.agents.forEach((a, i) => { if (i % 2) a.g.rule = "percentual"; });
+    }
     return U;
   }
-  const U = mkU("live"); U.live = true; buildSwarm(U); return U;
+  const U = mkU("live"); U.live = true; U.pct = 1; buildSwarm(U); return U;
 }
 
 /* ---------- API ---------- */
@@ -161,6 +164,28 @@ const Q_ME = `query{me{id login wallets{currency balance}}}`;
 const M_ROLL = `mutation rollDice($number:Float!,$betAmount:Float!,$side:RollSideEnum!,$currency:CurrencyEnum!){
   rollDice(number:$number,betAmount:$betAmount,side:$side,currency:$currency){
     id roll number rollSide win betAmount winAmount multiplier chance game user{id login wallets{currency balance}}}}`;
+/* ---------- descobrir os comandos de seed da própria API (somente leitura: introspecção GraphQL) ---------- */
+const typeName = t => !t ? "?" : t.kind === "NON_NULL" ? typeName(t.ofType) + "!" : t.kind === "LIST" ? "[" + typeName(t.ofType) + "]" : t.name;
+const bare = t => t && (t.name || bare(t.ofType));
+async function discoverSeeds() {
+  const T = "kind name ofType{kind name ofType{kind name ofType{kind name}}}";
+  try {
+    const d = await gql(`query{__schema{queryType{name} mutationType{name} types{name fields{name args{name type{${T}}} type{${T}}}}}}`);
+    const sc = d.__schema, by = new Map(sc.types.map(t => [t.name, t])), out = [], seen = new Set(), rx = /seed|nonce|fair/i;
+    for (const t of sc.types) {
+      if (t.name.startsWith("__")) continue;
+      const root = t.name === sc.queryType?.name ? "query" : t.name === sc.mutationType?.name ? "mutation" : t.name;
+      for (const f of t.fields || []) {
+        if (!rx.test(f.name) && !rx.test(bare(f.type) || "")) continue;
+        out.push(`${root}.${f.name}(${(f.args || []).map(a => a.name + ": " + typeName(a.type)).join(", ")}): ${typeName(f.type)}`);
+        const r = bare(f.type);
+        if (rx.test(r || "") && !seen.has(r)) { seen.add(r); out.push(`  ${r} { ${(by.get(r)?.fields || []).map(x => x.name).join(" ")} }`); }
+      }
+    }
+    B.seedApi = out.length ? out.slice(0, 60) : ["a API não lista nenhum comando de seed"];
+  } catch (e) { B.seedApi = ["a API não permitiu a consulta: " + e.message]; }
+  log("API de seeds: " + B.seedApi.length + " linha(s) encontradas (veja no painel)", "w");
+}
 async function refreshWallets() {
   const d = await gql(Q_ME);
   if (!d?.me) throw new ApiError("auth", "a API respondeu sem os dados da conta (token inválido/expirado/sem permissão)");
@@ -365,6 +390,7 @@ async function start(token, consent) {
   B.running = true; B.startedAt = Date.now(); B.beat = Date.now();
   log(`conectado como ${B.login} · consentimento p/ moeda real: ${B.consent ? "sim" : "não (só treino)"} · memória: ${B.U.bets} rolls, geração ${B.U.gen}`, "w");
   mainLoop(++B.loopId);
+  discoverSeeds();
 }
 function stop(why) { B.running = false; B.loopId++; B.phase = "idle"; B.status = why || "parado manualmente"; log("■ " + B.status, "i"); persist(); cloudSave(); }
 
@@ -384,7 +410,7 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, rakeback: POL.rakeback, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, cloud: { on: CL.on, at: CL.at, err: CL.err }, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, rakeback: POL.rakeback, seedApi: B.seedApi, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, cloud: { on: CL.on, at: CL.at, err: CL.err }, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,

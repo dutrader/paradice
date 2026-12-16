@@ -10,7 +10,7 @@ const POL={rakeback:.11,agents:8,paperBank:10000,genEvery:600,mutMax:1.5,priorN:
   lossBudget:.20,lockStart:.05,lockKeep:.5,zEdge:3.5,nEdge:300,plantBias:.06,plantSeq:.10,simBets:40000,
   dust:1e-6,betInterval:80,vCap:.05,tuitionFrac:.10,trainDelay:0,tradeDelay:600,maxBatch:25,maxRps:300,rpsStart:20,metaEpoch:10,validateN:20000,validateZ:4,fadeN:1000,fadeZ:1,cooldownMs:6*3600e3,candGapBets:3000,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
 const PALETTE=["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee"];
-const CHANCES=[2,5,10,20,35,50,65,80,90,95], RULES=["flat","martingale","anti","dalembert","kelly","bold"],TARGETS=[.03,.05,.1,.2,.5],STOPS=[.05,.1,.2,.3];
+const CHANCES=[2,5,10,20,35,50,65,80,90,95], RULES=["flat","martingale","anti","dalembert","kelly","bold","percentual"],TARGETS=[.03,.05,.1,.2,.5],STOPS=[.05,.1,.2,.3];
 // como o agente alterna o multiplicador (= chance) dentro da faixa chanceMin..chanceMax
 const ALTS=["livre","pingpong","escada","sobe_perda","desce_perda","sobe_ganho"];
 const TIERS=["baixo","medio","alto"];
@@ -89,11 +89,14 @@ const CONDS={perdas:"perder N seguidas",vitorias:"ganhar N seguidas",altos:"saí
 const ACTS={inverter:"inverte o lado",seguir:"segue o previsor",contrariar:"aposta contra o previsor",reduzir:"reduz a aposta à metade",aumentar:"aumenta a aposta em 50%",pausar:"pausa 2×N jogadas",chance_baixa:"busca multiplicador alto",chance_alta:"busca multiplicador baixo"};
 const newRule=()=>({c:pick(Object.keys(CONDS)),n:1+Math.floor(rnd(6)),a:pick(Object.keys(ACTS))});
 const ruleText=r=>`se ${CONDS[r.c].replace("N",r.n)}, ${ACTS[r.a].replace("N",r.n)}`;
-const proGenes=()=>({trust:+rnd(1).toFixed(2),minEV:Math.random()<.5?-1:+rnd(.02,-.03).toFixed(4),rules:Array.from({length:Math.floor(rnd(4))},newRule)});
+const PCTS=[-50,-25,-10,0,10,25,50,75,100,150,200];
+const afterText=(mode,p)=>mode==="base"?"volta à base":p===0?"mantém":(p>0?"+":"")+p+"%";
+const progText=g=>`ao ganhar: ${afterText(g.winMode,g.winPct)} · ao perder: ${afterText(g.lossMode,g.lossPct)}`;
+const proGenes=()=>({winMode:Math.random()<.5?"base":"pct",winPct:pick(PCTS),lossMode:Math.random()<.5?"base":"pct",lossPct:pick(PCTS),trust:+rnd(1).toFixed(2),minEV:Math.random()<.5?-1:+rnd(.02,-.03).toFixed(4),rules:Array.from({length:Math.floor(rnd(4))},newRule)});
 
 /* ---- genoma ---- */
 function randomGenome(){const a=Math.floor(rnd(CHANCES.length)),b=Math.min(CHANCES.length-1,a+Math.floor(rnd(5)));
-  return{sideBias:rnd(1),chanceMin:CHANCES[a],chanceMax:CHANCES[b],stakeFrac:+rnd(.03,.002).toFixed(5),rule:pick(RULES),
+  return{sideBias:rnd(1),chanceMin:CHANCES[a],chanceMax:CHANCES[b],stakeFrac:+rnd(.03,.002).toFixed(5),rule:Math.random()<.4?"percentual":pick(RULES),
     maxStreak:2+Math.floor(rnd(4)),explore:+rnd(.2,.03).toFixed(3),driftWeight:+rnd(.02,0).toFixed(4),ctx:Math.random()<.5?1:0,target:pick(TARGETS),stop:pick(STOPS),cutA:+rnd(6,2).toFixed(2),cutB:+rnd(6,2).toFixed(2),alt:pick(ALTS),altEvery:1+Math.floor(rnd(4)),...proGenes()}}
 function cross(a,b){const h={};for(const k of Object.keys(a))h[k]=Math.random()<.5?a[k]:b[k];if(h.chanceMax<h.chanceMin)[h.chanceMin,h.chanceMax]=[h.chanceMax,h.chanceMin];return h}
 function mutate(g,mul,base){const m=(base||POL.mutBase)*mul,h=JSON.parse(JSON.stringify(g));
@@ -114,6 +117,9 @@ function mutate(g,mul,base){const m=(base||POL.mutBase)*mul,h=JSON.parse(JSON.st
   if(Math.random()<m)h.trust=+clamp((h.trust||0)+randn()*.25,0,1).toFixed(2);
   if(Math.random()<m)h.minEV=Math.random()<.25?-1:+clamp((h.minEV>-1?h.minEV:-.015)+randn()*.006,-.03,.02).toFixed(4);
   h.rules=h.rules||[];
+  for(const k of["win","loss"]){
+    if(Math.random()<m*.5)h[k+"Mode"]=h[k+"Mode"]==="base"?"pct":"base";
+    if(Math.random()<m)h[k+"Pct"]=Math.round(clamp((h[k+"Pct"]||0)+randn()*25,-60,300));}
   if(Math.random()<m&&h.rules.length<5)h.rules.push(newRule());
   if(Math.random()<m*.7&&h.rules.length)h.rules.splice(Math.floor(rnd(h.rules.length)),1);
   if(Math.random()<m&&h.rules.length){const r=h.rules[Math.floor(rnd(h.rules.length))],q=newRule();const k=pick(["c","n","a"]);r[k]=q[k]}
@@ -139,7 +145,7 @@ const rakeRate=U=>POL.rakeback*Math.max(0,(100-F(U))/100);   // fração de cada
 class Agent{
   constructor(id,g,bank){this.id=id;this.g=g;this.name="A"+id;this.color=PALETTE[id%PALETTE.length];
     this.start=bank;this.bank=bank;this.peak=bank;this.maxDD=0;this.bets=0;this.wagered=0;this.winStreak=0;this.lossStreak=0;this.unit=0;
-    this.hist=[1];this.dead=false;this.sit=false;this.mul=1;this.pause=0;this.skips=0;this.gain=0;this.loss=0;this.gov=false;this.born=0;this.rs=W();this.since=0;this.sess={won:0,lost:0,n:0};this.sw=W();this.sstart=bank;this.cur=null;this.run=null;this.book={};this.coin=null}
+    this.hist=[1];this.dead=false;this.prog=1;this.sit=false;this.mul=1;this.pause=0;this.skips=0;this.gain=0;this.loss=0;this.gov=false;this.born=0;this.rs=W();this.since=0;this.sess={won:0,lost:0,n:0};this.sw=W();this.sstart=bank;this.cur=null;this.run=null;this.book={};this.coin=null}
   startRun(U){const min=U.coinMin;
     if(!(this.coin>=min*5)||Math.random()<.1)this.coin=drawCoin(min);   // quebrou, ou hora de treinar com outro tamanho de banca
     const t=tierOf(this,min),[s,d]=bookPick(this.book,t);this.cur=s;this.run={t,d,n:0,c0:this.coin}}
@@ -189,8 +195,12 @@ class Agent{
       const s=p.mean+p.se*randn()+g.driftWeight*U.drift[a.i]+(a.side==="ABOVE"?1:-1)*(g.sideBias-.5)*.002;
       if(s>best){best=s;arm=a}}
     return arm}
+  // aplica a progressão do próprio agente à aposta seguinte (1 = base bet)
+  progress(win){const g=this.g,mode=win?g.winMode:g.lossMode,p=win?g.winPct:g.lossPct;
+    this.prog=mode==="base"?1:clamp((this.prog||1)*(1+p/100),.1,64)}
   stake(U,arm,ref){const g=this.g;let base=ref*g.stakeFrac,st=base;
     switch(g.rule){
+      case"percentual":st=base*(this.prog||1);break;
       case"martingale":st=base*Math.pow(2,Math.min(this.lossStreak,g.maxStreak));break;
       case"anti":st=base*Math.pow(1.5,Math.min(this.winStreak,g.maxStreak));break;
       case"dalembert":st=base*(1+.5*Math.min(this.unit,g.maxStreak*2));break;
@@ -209,6 +219,7 @@ class Agent{
     if(!noAlt&&this.run&&this.coin>0){   // mesma fração de banca, aplicada ao saldo em moeda, respeitando a aposta mínima
       const cb=Math.min(this.coin,Math.max(U.coinMin,r8(res.bet/this.bank*this.coin)));gc=growthOf(U,res,cb/this.coin)+Math.log1p(cb/this.coin*rk);this.coin=Math.max(0,r8(this.coin+cb*(r+rk)))}
     this.bets++;this.bank+=(res.profit+res.bet*rk)*U.scale;this.wagered+=res.bet;
+    this.progress(res.win);
     if(res.win){this.winStreak++;this.lossStreak=0;this.unit=Math.max(0,this.unit-1)}else{this.lossStreak++;this.winStreak=0;this.unit++}
     this.peak=Math.max(this.peak,this.bank);this.maxDD=Math.max(this.maxDD,1-this.bank/this.peak);
     if(this.bets%5===0){this.hist.push(this.bank/this.start);if(this.hist.length>300)this.hist.shift()}
@@ -225,7 +236,7 @@ function buildSwarm(U){U.agents=[];for(let i=0;i<POL.agents;i++)U.agents.push(ne
 function gdist(a,b){const ix=g=>CHANCES.indexOf(g.chanceMin),jx=g=>CHANCES.indexOf(g.chanceMax);
   return Math.abs(a.sideBias-b.sideBias)+(Math.abs(ix(a)-ix(b))+Math.abs(jx(a)-jx(b)))/9+Math.abs(Math.log(a.stakeFrac/b.stakeFrac))/2
     +(a.rule===b.rule?0:.6)+Math.abs(a.maxStreak-b.maxStreak)/10+Math.abs(a.explore-b.explore)+(!!a.ctx===!!b.ctx?0:.3)+(a.target===b.target?0:.15)+(a.stop===b.stop?0:.15)+((a.alt||"livre")===(b.alt||"livre")?0:.3)
-    +Math.abs((a.trust||0)-(b.trust||0))/3+(JSON.stringify(a.rules||[])===JSON.stringify(b.rules||[])?0:.3)}
+    +Math.abs((a.trust||0)-(b.trust||0))/3+(progText(a)===progText(b)?0:.2)+(JSON.stringify(a.rules||[])===JSON.stringify(b.rules||[])?0:.3)}
 function diversity(U){const p=U.agents;let s=0,c=0;for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){s+=gdist(p[i].g,p[j].g);c++}return c?s/c:0}
 // evolui SÓ quando todos os agentes vivos atingiram o mínimo de lances desde a última geração
 const HP=U=>U.hp||POL;
@@ -246,7 +257,7 @@ function metaStep(U){
   m.arm=pk;m.gens=0;m.vp0=U.vg||0;m.vv0=U.vn||0;U.hp={...m.cfg[pk]};
   logLine(`meta-aprendizado: época com nota ${fmt(r,4)} · próxima config #${pk} (seleção ${U.hp.selRate}, mutação ${U.hp.mutBase}, ${U.hp.genEvery} lances/geração)`)}
 function resetAgent(U,a){a.bank=a.start;a.peak=a.start;a.maxDD=0;a.hist=[1];a.dead=false;a.bets=0;a.wagered=0;
-  a.winStreak=a.lossStreak=a.unit=0;a.sit=false;a.pause=0;a.skips=0;a.gain=0;a.loss=0;a.mul=1;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false;a.sess={won:0,lost:0,n:0};a.sw=W();a.sstart=a.start;a.cur=null;a.run=null;a.coin=null}
+  a.winStreak=a.lossStreak=a.unit=0;a.prog=1;a.sit=false;a.pause=0;a.skips=0;a.gain=0;a.loss=0;a.mul=1;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false;a.sess={won:0,lost:0,n:0};a.sw=W();a.sstart=a.start;a.cur=null;a.run=null;a.coin=null}
 function evolve(U){
   const pop=U.agents.slice().sort((x,y)=>y.score-x.score);if(pop.length<2)return;
   const k=Math.max(1,Math.floor(pop.length*(1-HP(U).selRate))),losers=new Set(pop.slice(k));
@@ -318,7 +329,7 @@ function probeBet(U,p,roll){if(p.done)return;const a=p.a,min=U.coinMin;
   const arm=a.chooseArm(U),bet=Math.min(a.coin,Math.max(min,a.stake(U,arm,a.bank)/a.bank*a.coin)),win=dice.wins(roll,arm.target,arm.side);
   if(a.sit){p.n++;a.run.n++;if(p.n>=EVC.bets)p.done=true;return}
   p.stake+=bet/a.coin;a.coin+=win?bet*(F(U)/arm.chance-1):-bet;a.bank=a.start*a.coin/p.c0;
-  a.bets++;p.n++;a.run.n++;a.peak=Math.max(a.peak,a.bank);
+  a.progress(win);a.bets++;p.n++;a.run.n++;a.peak=Math.max(a.peak,a.bank);
   if(win){a.winStreak++;a.lossStreak=0;a.unit=Math.max(0,a.unit-1)}else{a.lossStreak++;a.winStreak=0;a.unit++}
   if(a.bank>=a.sstart*(1+a.g.target)||a.bank<=a.sstart*(1-a.g.stop))a.sstart=a.bank;
   if(a.coin<=p.c0*.5){p.done=p.broke=true}else if(p.n>=EVC.bets)p.done=true}
@@ -379,5 +390,5 @@ function selfTest(){
   return ST.promise}
 
 
-if(typeof module!=="undefined"&&module.exports)module.exports={rakeRate,EXPERTS,predZ,ruleText,newPred,evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
+if(typeof module!=="undefined"&&module.exports)module.exports={progText,rakeRate,EXPERTS,predZ,ruleText,newPred,evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
   bestZ,diagStats,simTick,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};

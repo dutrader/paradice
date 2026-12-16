@@ -173,6 +173,9 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
 </section>
 <section>
   <h2>Verificador de honestidade (provably fair)</h2>
+  <p class="small muted" style="margin:8px 0">Comandos de seed que a API do Paradice informa (necessários para automatizar):</p>
+  <pre id="seedApi">Aguardando o robô conectar…</pre>
+  <details style="margin-top:10px"><summary class="small muted">Conferência manual (enquanto não é automática)</summary>
   <ol class="small muted">
     <li>Antes de jogar, anote o hash da server seed, se o site mostrar.</li>
     <li>Deixe o robô jogar e depois toque em <b>Parar</b>. Não recarregue o servidor.</li>
@@ -187,6 +190,7 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <button id="btnVerify" class="primary">Conferir</button>
   </div>
   <div id="vfOut" class="status">Aguardando.</div>
+  </details>
 </section>
 <section><h2>6 · Log do servidor</h2><div id="log" style="margin-top:8px"></div></section>
 </main>
@@ -290,6 +294,7 @@ function draw(){
   $("altStats").innerHTML=as.length?as.map(([k,x])=>`${k}: ${x.n.toLocaleString("pt-BR")} lances virtuais · retorno ${fmt(x.vp/x.vv*100,2)}% do volume`).join("<br>"):"sem lances ainda";
   $("book").innerHTML=TIERS.map(t=>{const top=U.agents.flatMap(a=>Object.entries((a.book||{})[t]||{}).map(([k,x])=>[k,x,a.name])).filter(x=>x[1].n>=5).sort((x,y)=>y[1].sum/y[1].n-x[1].sum/x[1].n).slice(0,4);
     return `<div><h4>saldo ${t==="medio"?"médio":t}</h4>${top.length?top.map(([k,x,nm])=>{const[s,d]=k.split("|");return `${nm}: ${s} por ${d} jogada${d>1?"s":""}: ${fmt((Math.exp(x.sum/x.n)-1)*100,2)}% por período (${x.n} testes)`}).join("<br>"):"ainda testando"}</div>`}).join("");
+  if(S.seedApi)$("seedApi").textContent=S.seedApi.join("\n");
   renderPred(U);renderEvol(U);renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
   const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
   if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);
@@ -332,7 +337,7 @@ function renderAgents(U){
     <span>chance <b>${a.g.chanceMin}–${a.g.chanceMax}</b></span><span>ctx <b>${a.g.ctx?"sim":"não"}</b></span>
     <span>score <b>${fmt(a.score,3)}</b></span><span>apostas <b>${a.bets}</b></span>
     <span>sessões <b>${a.sess?a.sess.won+"/"+a.sess.n:"—"}</b></span><span>meta/stop <b>+${Math.round((a.g.target||0)*100)}/−${Math.round((a.g.stop||0)*100)}%</b></span><span style="grid-column:1/-1">${a.coin?`banca <b>${fmt(a.coin,8)}</b> (${tierOf(a,U.coinMin).replace("medio","médio")})<br>`:""}para ele: baixo &lt; <b>${fmt(cutsOf(a,U.coinMin)[0],8)}</b><br>alto ≥ <b>${fmt(cutsOf(a,U.coinMin)[1],8)}</b><br>${a.run?` · jogada <b>${a.run.n}/${a.run.d}</b>`:""}<br>estratégia agora <b>${a.strat}${a.strat!=="livre"?` · x${fmt(F(U)/a.altLevels().at(-1),2)} a x${fmt(F(U)/a.altLevels()[0],2)} · passo ${a.g.altEvery}`:""}</b></span></div>
-    <div class="small muted">ficou de fora <b>${a.since||a.skips?fmt((a.skips||0)/Math.max(1,a.bets+(a.skips||0))*100,0):0}%</b> · maior queda <b>${fmt((a.maxDD||0)*100,1)}%</b> · fator de lucro <b>${a.loss?fmt(a.gain/a.loss,2):"—"}</b> · confia no previsor <b>${Math.round((a.g.trust||0)*100)}%</b><br>${(a.g.rules||[]).map(ruleText).join("<br>")||"sem regras próprias"}</div>
+    <div class="small muted">ficou de fora <b>${a.since||a.skips?fmt((a.skips||0)/Math.max(1,a.bets+(a.skips||0))*100,0):0}%</b> · maior queda <b>${fmt((a.maxDD||0)*100,1)}%</b> · fator de lucro <b>${a.loss?fmt(a.gain/a.loss,2):"—"}</b> · confia no previsor <b>${Math.round((a.g.trust||0)*100)}%</b><br>${a.g.rule==="percentual"?"<b>"+progText(a.g)+"</b> · agora "+fmt(a.prog||1,2)+"× a base<br>":""}${(a.g.rules||[]).map(ruleText).join("<br>")||"sem regras próprias"}</div>
     <canvas data-id="${a.id}" width="260" height="34"></canvas>
     <div style="margin-top:4px">${a.gov?'<span class="tag">gov</span>':""}${a.dead?'<span class="tag">quebrado</span>':""}</div></div>`).join("");
   document.querySelectorAll("#agents canvas").forEach(cv=>{const a=U.agents.find(x=>x.id==cv.dataset.id);if(!a)return;
