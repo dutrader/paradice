@@ -115,6 +115,11 @@ function loadU() {
       U.fit = 2; U.lastBest = -1; U.meta = null; U.ev = null; U.ret = W(); U.ctl = W(); U.diff = W(); B.stat = {};
       log(`memória atualizada para o novo aprendizado: ${U.bets} rolls mantidos`, "w");
     }
+    if (o.evo !== 2) {   // memória com gerações curtas: mantém tudo o que foi aprendido, recalibra só o ritmo da evolução
+      U.evo = 2; U.meta = null; U.hp = { selRate: POL.selRate, mutBase: POL.mutBase, genEvery: POL.genEvery }; U.mutMul = 1; U.lastBest = -1;
+      for (const a of U.agents) a.since = 0;
+      log(`evolução recalibrada: ${POL.genEvery} lances por geração`, "w");
+    }
     return U;
   }
   const U = mkU("live"); U.live = true; buildSwarm(U); return U;

@@ -83,7 +83,7 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
   <ol class="small muted">
     <li><b style="color:var(--txt)">Treino contínuo em <span id="tc">PRDC</span>:</b> aposta mínima, sem valor, 24/7. Cada roll ensina todos os braços ao mesmo tempo; os agentes evoluem sem parar.</li>
     <li><b style="color:var(--txt)">Candidato:</b> se algum braço cruzar z ≥ 3,5, vira candidato. Não se opera ainda.</li>
-    <li><b style="color:var(--txt)">Validação fora da amostra:</b> {{VN}} rolls <i>novos</i> testam só aquele braço (z ≥ 2,5). Se for ruído, é descartado e o treino segue.</li>
+    <li><b style="color:var(--txt)">Validação fora da amostra:</b> {{VN}} rolls <i>novos</i> testam só aquele braço (z ≥ {{VZ}}). Se for ruído, é descartado e o treino segue.</li>
     <li><b style="color:var(--txt)">Operação real</b> (só com consentimento + autoteste aprovado + saldo útil): stake pelo limite inferior da vantagem (¼ Kelly, teto 2%), stop-loss 20%, trava de lucro. Ao terminar por qualquer motivo, <b>volta ao treino</b> (cooldown de 6 h).</li>
     <li>Falha de rede, limite de taxa, aposta mínima, token vivo: tudo vira espera/retentativa. Só o token inválido para o robô.</li>
   </ol>
@@ -170,7 +170,7 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
 const $=id=>document.getElementById(id);
 let TOKEN="",SNAP=null;try{TOKEN=localStorage.getItem("pd-token")||sessionStorage.getItem("pd-token")||"";if(TOKEN)localStorage.setItem("pd-token",TOKEN)}catch(e){}
 if(TOKEN)$("token").value=TOKEN;
-document.querySelector("section:nth-of-type(2) ol").innerHTML=document.querySelector("section:nth-of-type(2) ol").innerHTML.replace("{{VN}}",POL.validateN);
+document.querySelector("section:nth-of-type(2) ol").innerHTML=document.querySelector("section:nth-of-type(2) ol").innerHTML.replace("{{VN}}",POL.validateN.toLocaleString("pt-BR")).replace("{{VZ}}",POL.validateZ.toLocaleString("pt-BR"));
 $("tc").textContent=POL.trainCur;
 
 async function poll(){
@@ -225,7 +225,7 @@ function draw(){
   $("kCand").textContent=U.cand?`${armLabel({arm:U.cand.arm,ctx:U.cand.ctx})} · ${U.cand.w.n}/${POL.validateN}`:"nenhum";
   const cd=U.noTradeUntil>Date.now()?` (cooldown até ${new Date(U.noTradeUntil).toLocaleTimeString("pt-BR")})`:"";
   $("kTrade").textContent=trade?`${S.tradeCur} ativa`:(S.consent?"liberada se validar":"bloqueada (sem consentimento)")+cd;
-  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" jogadas/s (ritmo atual: 1 a cada "+(S.gap||POL.betInterval)+" ms)":"—";
+  $("kMin").textContent=fmt(U.minBets[tc]||U.coinMin||1e-8,8);$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" jogadas/s (ritmo atual: 1 a cada "+(S.gap||POL.betInterval)+" ms)":"—";
   const dg=diagStats(U);$("kChi").textContent=dg.n>=500?fmt(dg.chiZ,2)+" (alerta > 4)":"coletando…";
   $("kAc").textContent=dg.n>=500?`${fmt(dg.acZ,2)} · lag ${dg.lag} (alerta > 4,5)`:"coletando…";
   const fl=$("kFlag");fl.textContent=dg.n<500?"—":(dg.flag?"PADRÃO DETECTADO":"nenhum (rolls parecem aleatórios)");fl.style.color=dg.flag?"var(--warn)":"";
