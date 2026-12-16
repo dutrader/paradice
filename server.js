@@ -26,24 +26,35 @@ let disk = {}; try { disk = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch (
 let dirty = false;
 STORE.get = k => disk[k] ?? null;
 STORE.set = (k, v) => { disk[k] = v; dirty = true; };
-/* ---------- cópia da memória na nuvem (Upstash Redis) — para hosts que apagam o disco, como o Render grátis ----------
-   Liga sozinha se UPSTASH_REDIS_REST_URL e UPSTASH_REDIS_REST_TOKEN existirem. O Bet Token nunca é enviado. */
-const CL = { url: (process.env.UPSTASH_REDIS_REST_URL || "").trim().replace(/^"|"$/g, ""), key: (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim().replace(/^"|"$/g, ""),
-  name: "paradice-dice-lab:state", every: +process.env.CLOUD_SAVE_MS || 60000, ready: false, at: 0, err: "", busy: null, again: false };
+/* ---------- cópia da memória na nuvem (Supabase) — para hosts que apagam o disco, como o Render grátis ----------
+   Liga sozinha se SUPABASE_URL e SUPABASE_SECRET_KEY existirem. O Bet Token nunca é enviado. */
+const env = k => (process.env[k] || "").trim().replace(/^"|"$/g, "");
+const CL = { url: env("SUPABASE_URL").replace(/\/+$/, "").replace(/\/rest\/v1$/, ""), key: env("SUPABASE_SECRET_KEY"),
+  every: +process.env.CLOUD_SAVE_MS || 60000, ready: false, at: 0, err: "", busy: null, again: false };
 CL.on = !!(CL.url && CL.key);
-async function redis(cmd) {
-  const r = await fetch(CL.url, { method: "POST", signal: AbortSignal.timeout(15000), headers: { Authorization: "Bearer " + CL.key }, body: JSON.stringify(cmd) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || j.error) throw new Error(r.status === 401 ? "UPSTASH_REDIS_REST_TOKEN incorreto" : (j.error || "HTTP " + r.status));
-  return j.result;
+async function supa(query, opt = {}) {
+  const h = { apikey: CL.key, "Content-Type": "application/json", ...opt.headers };
+  if (CL.key.startsWith("eyJ")) h.Authorization = "Bearer " + CL.key;   // chave antiga (service_role) é um JWT; a nova vai só no apikey
+  const r = await fetch(CL.url + "/rest/v1/paradice_memoria" + query, { ...opt, headers: h, signal: AbortSignal.timeout(15000) });
+  const t = await r.text();
+  if (!r.ok) {
+    let j = {}; try { j = JSON.parse(t); } catch (e) {}
+    if (j.code === "42501") throw new Error("sem permissão na tabela: confira se rodou o SQL inteiro e se a chave é a secreta (sb_secret_...)");
+    if (j.code === "PGRST205" || j.code === "42P01") throw new Error("a tabela paradice_memoria não existe: rode o SQL no Supabase");
+    if (r.status === 401) throw new Error("SUPABASE_SECRET_KEY incorreta");
+    throw new Error(j.message || "HTTP " + r.status);
+  }
+  return t ? JSON.parse(t) : null;
 }
+const cloudSet = (id, data) => supa("?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ id, data }) });
+const cloudGet = async id => (await supa("?select=data&id=eq." + id))?.[0]?.data ?? null;
 function cloudSave() {
   if (!CL.on || !CL.ready) return Promise.resolve();   // nunca grava antes de ter lido: não sobrescreve memória boa com memória vazia
   if (CL.busy) { CL.again = true; return CL.busy; }
   return CL.busy = (async () => {
     do {
       CL.again = false;
-      try { disk.savedAt = Date.now(); await redis(["SET", CL.name, zlib.gzipSync(JSON.stringify(disk)).toString("base64")]);
+      try { disk.savedAt = Date.now(); await cloudSet("state", zlib.gzipSync(JSON.stringify(disk)).toString("base64"));
         if (CL.err) log("memória na nuvem: voltou a salvar", "w"); CL.at = Date.now(); CL.err = ""; }
       catch (e) { if (!CL.err) log("memória na nuvem: não consegui salvar (" + e.message + "). Continuo tentando.", "l"); CL.err = e.message; }
     } while (CL.again);
@@ -53,7 +64,8 @@ function cloudSave() {
 async function cloudLoad() {
   while (CL.on && !CL.ready) {
     try {
-      const v = await redis(["GET", CL.name]);
+      const v = await cloudGet("state");
+      await cloudSet("check", "ok");   // confirma que também consegue gravar, antes de começar
       if (v) {
         const d = JSON.parse(zlib.gunzipSync(Buffer.from(v, "base64")).toString());
         if ((d.savedAt || 0) >= (disk.savedAt || 0)) disk = d;
