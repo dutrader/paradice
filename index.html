@@ -68,7 +68,7 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
 <main>
 <section>
   <h2>1 · Bet Token (único input)</h2>
-  <p class="small muted" style="margin:8px 0 12px">Gere em <a href="https://paradice.in/account/api" target="_blank" rel="noopener">paradice.in/account/api</a>. O robô roda no <b>servidor</b>: pode fechar esta aba/celular, ele continua. O token fica na memória do servidor e na sessão desta aba.</p>
+  <p class="small muted" style="margin:8px 0 12px">Gere em <a href="https://paradice.in/account/api" target="_blank" rel="noopener">paradice.in/account/api</a>. O robô roda no <b>servidor</b>: pode fechar esta aba/celular, ele continua. O token fica na memória do servidor e salvo neste navegador: da próxima vez já vem preenchido.</p>
   <div class="row">
     <div class="f"><label>Bet Token</label><input id="token" type="password" placeholder="cole o token" autocomplete="off" style="width:100%"></div>
     <button id="btnGo" class="primary">Iniciar 24/7</button>
@@ -97,6 +97,7 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><span class="small muted">Uniformidade dos rolls (χ², z)</span><b id="kChi">—</b></div>
     <div><span class="small muted">Autocorrelação máx. (z, lag)</span><b id="kAc">—</b></div>
     <div><span class="small muted">Alerta de padrão</span><b id="kFlag">—</b></div>
+    <div><span class="small muted">Memória</span><b id="kMem">—</b></div>
   </div>
 </section>
 
@@ -167,7 +168,7 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-let TOKEN="",SNAP=null;try{TOKEN=sessionStorage.getItem("pd-token")||""}catch(e){}
+let TOKEN="",SNAP=null;try{TOKEN=localStorage.getItem("pd-token")||sessionStorage.getItem("pd-token")||"";if(TOKEN)localStorage.setItem("pd-token",TOKEN)}catch(e){}
 if(TOKEN)$("token").value=TOKEN;
 document.querySelector("section:nth-of-type(2) ol").innerHTML=document.querySelector("section:nth-of-type(2) ol").innerHTML.replace("{{VN}}",POL.validateN);
 $("tc").textContent=POL.trainCur;
@@ -185,11 +186,11 @@ async function post(url,body){
 $("btnGo").onclick=async()=>{
   const tk=$("token").value.trim();if(!tk){$("status").textContent="Cole o Bet Token primeiro.";return}
   const consent=confirm("Treino em "+POL.trainCur+" é sempre liberado (sem valor).\n\nOK = TAMBÉM autorizo operar moeda REAL, mas somente se uma vantagem estatística for validada fora da amostra (stop-loss 20%, ¼ Kelly, teto 2% por aposta).\nCancelar = só treino, nunca toca moeda real.");
-  try{TOKEN=tk;try{sessionStorage.setItem("pd-token",tk)}catch(e){}await post("/api/start",{token:tk,consent});$("status").textContent="Iniciado."}
+  try{TOKEN=tk;try{localStorage.setItem("pd-token",tk)}catch(e){}await post("/api/start",{token:tk,consent});$("status").textContent="Iniciado."}
   catch(e){$("status").textContent="Erro: "+e.message}
   poll()};
 $("btnStop").onclick=async()=>{try{await post("/api/stop")}catch(e){$("status").textContent="Erro: "+e.message}poll()};
-$("btnForget").onclick=()=>{TOKEN="";$("token").value="";try{sessionStorage.removeItem("pd-token")}catch(e){}poll()};
+$("btnForget").onclick=()=>{TOKEN="";$("token").value="";try{localStorage.removeItem("pd-token");sessionStorage.removeItem("pd-token")}catch(e){}poll()};
 $("btnWipe").onclick=async()=>{if(!confirm("Apagar toda a memória aprendida?"))return;try{await post("/api/wipe")}catch(e){$("status").textContent="Erro: "+e.message}poll()};
 
 function testBox(el,title,info,running){
@@ -228,6 +229,9 @@ function draw(){
   const dg=diagStats(U);$("kChi").textContent=dg.n>=500?fmt(dg.chiZ,2)+" (alerta > 4)":"coletando…";
   $("kAc").textContent=dg.n>=500?`${fmt(dg.acZ,2)} · lag ${dg.lag} (alerta > 4,5)`:"coletando…";
   const fl=$("kFlag");fl.textContent=dg.n<500?"—":(dg.flag?"PADRÃO DETECTADO":"nenhum (rolls parecem aleatórios)");fl.style.color=dg.flag?"var(--warn)":"";
+  const cl=S.cloud||{},km=$("kMem");
+  km.textContent=!cl.on?"só no servidor (some se o Render reiniciar)":cl.err?"erro na nuvem: "+cl.err:cl.at?`salva na nuvem há ${Math.max(0,Math.round((S.t-cl.at)/1000))} s`:"nuvem conectada";
+  km.style.color=!cl.on?"var(--warn)":cl.err?"var(--lose)":"var(--win)";
   $("kBets").textContent=U.bets;$("kLatency").textContent=S.lat!=null?S.lat+" ms":"—";$("kGen").textContent=U.gen;
   const f=F(U);$("kFactor").textContent=fmt(f,3);$("kHouse").textContent=fmt(100-f,2)+"%";
   const c=ciOf(U.ret);$("kEV").textContent=U.ret.n>1?fmt(U.ret.mean*100,3)+"%":"—";

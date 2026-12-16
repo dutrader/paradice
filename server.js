@@ -7,6 +7,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const E = require("./engine.js");
 const { POL, ARMS, CHANCES, tierOf, HOOK, STORE, ST, mkU, buildSwarm, Agent, settle, refreshEdge, evolve, genReady, selfTest, cachedTest,
         dice, fmt, clamp, W, wSE, ctxOf } = E;
@@ -25,14 +26,58 @@ let disk = {}; try { disk = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch (
 let dirty = false;
 STORE.get = k => disk[k] ?? null;
 STORE.set = (k, v) => { disk[k] = v; dirty = true; };
+/* ---------- cópia da memória na nuvem (Upstash Redis) — para hosts que apagam o disco, como o Render grátis ----------
+   Liga sozinha se UPSTASH_REDIS_REST_URL e UPSTASH_REDIS_REST_TOKEN existirem. O Bet Token nunca é enviado. */
+const CL = { url: (process.env.UPSTASH_REDIS_REST_URL || "").trim().replace(/^"|"$/g, ""), key: (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim().replace(/^"|"$/g, ""),
+  name: "paradice-dice-lab:state", every: +process.env.CLOUD_SAVE_MS || 60000, ready: false, at: 0, err: "", busy: null, again: false };
+CL.on = !!(CL.url && CL.key);
+async function redis(cmd) {
+  const r = await fetch(CL.url, { method: "POST", signal: AbortSignal.timeout(15000), headers: { Authorization: "Bearer " + CL.key }, body: JSON.stringify(cmd) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(r.status === 401 ? "UPSTASH_REDIS_REST_TOKEN incorreto" : (j.error || "HTTP " + r.status));
+  return j.result;
+}
+function cloudSave() {
+  if (!CL.on || !CL.ready) return Promise.resolve();   // nunca grava antes de ter lido: não sobrescreve memória boa com memória vazia
+  if (CL.busy) { CL.again = true; return CL.busy; }
+  return CL.busy = (async () => {
+    do {
+      CL.again = false;
+      try { disk.savedAt = Date.now(); await redis(["SET", CL.name, zlib.gzipSync(JSON.stringify(disk)).toString("base64")]);
+        if (CL.err) log("memória na nuvem: voltou a salvar", "w"); CL.at = Date.now(); CL.err = ""; }
+      catch (e) { if (!CL.err) log("memória na nuvem: não consegui salvar (" + e.message + "). Continuo tentando.", "l"); CL.err = e.message; }
+    } while (CL.again);
+    CL.busy = null;
+  })();
+}
+async function cloudLoad() {
+  while (CL.on && !CL.ready) {
+    try {
+      const v = await redis(["GET", CL.name]);
+      if (v) {
+        const d = JSON.parse(zlib.gunzipSync(Buffer.from(v, "base64")).toString());
+        if ((d.savedAt || 0) >= (disk.savedAt || 0)) disk = d;
+        log(`memória recuperada da nuvem: ${disk.U ? disk.U.bets : 0} rolls`, "w");
+      } else log("memória na nuvem conectada (ainda vazia, começa a salvar agora)", "w");
+      CL.ready = true; CL.err = "";
+      B.stat = disk.stat || {}; B.tu = disk.tu || {}; B.gap = disk.gap || POL.betInterval;
+    } catch (e) {
+      CL.err = e.message; B.status = "aguardando a memória na nuvem: " + e.message; log(B.status, "l");
+      await sleep(10000);
+    }
+  }
+}
+if (CL.on) setInterval(() => { if (B.running) { persist(); cloudSave(); } }, CL.every);
+let READY = false;
 function persist() {
+  if (CL.on && !CL.ready) return;
   if (B.U) disk.U = B.U;
   disk.gap = B.gap; disk.stat = B.stat; disk.tu = B.tu; disk.v = E.VER;
   if (B.phase === "trade") disk.trade = { cur: B.tradeCur, start: B.tradeStart, peak: B.tradePeak };
   try { fs.writeFileSync(FILE + ".tmp", JSON.stringify(disk)); fs.renameSync(FILE + ".tmp", FILE); dirty = false; } catch (e) { console.error("persist:", e.message); }
 }
 setInterval(() => { if (dirty || B.running) persist(); }, 30000);
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { persist(); process.exit(0); });
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { persist(); await Promise.race([cloudSave(), sleep(8000)]); process.exit(0); });
 
 /* ---------- nunca morrer ---------- */
 process.on("uncaughtException", e => { console.error("uncaughtException:", e && e.stack || e); try { HOOK.log("erro interno: " + (e && e.message), "l"); } catch (_) {} });
@@ -139,7 +184,7 @@ function exitTrade(reason) {
   const U = B.U;
   log(`■ operação em ${B.tradeCur} encerrada: ${reason}. Voltando ao treino em ${POL.trainCur} (nova tentativa só após ${POL.cooldownMs / 36e5} h).`, "i");
   U.cand = null; B.plan = null; U.noTradeUntil = Date.now() + POL.cooldownMs; U.nextCandAt = U.bets + POL.candGapBets;
-  B.phase = "train"; B.tradeCur = null; delete disk.trade; persist();
+  B.phase = "train"; B.tradeCur = null; delete disk.trade; persist(); cloudSave();
 }
 function decidePhase() {
   const U = B.U, now = Date.now();
@@ -158,7 +203,7 @@ function decidePhase() {
       const w = realWallet();
       if (B.consent && testOk() && now >= U.noTradeUntil && w) {
         const old = disk.trade && disk.trade.cur === w.cur ? disk.trade : null;   // operação interrompida por reinício: mantém o stop-loss original
-        B.phase = "trade"; B.tradeCur = w.cur; B.tradeStart = old ? old.start : w.bal; B.tradePeak = old ? old.peak : 0; persist();
+        B.phase = "trade"; B.tradeCur = w.cur; B.tradeStart = old ? old.start : w.bal; B.tradePeak = old ? old.peak : 0; persist(); cloudSave();   // o saldo inicial do stop-loss vai para a nuvem na hora
         log(`▶ operando ${w.cur} (saldo ${w.bal}) com stop-loss de ${POL.lossBudget * 100}% sobre o saldo inicial de ${B.tradeStart}`, "w"); return;
       }
       log("validada, mas operar moeda real não está liberado (consentimento, autoteste, cooldown ou saldo). Segue treinando.", "i");
@@ -303,7 +348,7 @@ async function start(token, consent) {
   log(`conectado como ${B.login} · consentimento p/ moeda real: ${B.consent ? "sim" : "não (só treino)"} · memória: ${B.U.bets} rolls, geração ${B.U.gen}`, "w");
   mainLoop(++B.loopId);
 }
-function stop(why) { B.running = false; B.loopId++; B.phase = "idle"; B.status = why || "parado manualmente"; log("■ " + B.status, "i"); persist(); }
+function stop(why) { B.running = false; B.loopId++; B.phase = "idle"; B.status = why || "parado manualmente"; log("■ " + B.status, "i"); persist(); cloudSave(); }
 
 /* ---------- keep-alive: o Render grátis dorme após ~15 min sem tráfego HTTP de entrada ---------- */
 // O ping passa pela URL PÚBLICA (conta como tráfego de entrada). Não acorda um serviço já dormindo:
@@ -321,7 +366,7 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, cloud: { on: CL.on, at: CL.at, err: CL.err }, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
@@ -347,6 +392,7 @@ http.createServer(async (req, res) => {
     if (req.method === "POST" && url === "/api/start") {
       const b = await body(req), tk = String(b.token || "").trim();
       if (!tk) return json(res, 400, { error: "token vazio" });
+      if (!READY) return json(res, 503, { error: CL.err ? "aguardando a memória na nuvem: " + CL.err : "carregando a memória, tente em alguns segundos" });
       if (B.running && !eq(tk, B.token)) return json(res, 403, { error: "o robô já está rodando com outro token" });
       if (B.running) { B.consent = !!b.consent || B.consent; return json(res, 200, { ok: true, already: true }); }
       try { await start(tk, b.consent); return json(res, 200, { ok: true }); } catch (e) { return json(res, 400, { error: e.message }); }
@@ -354,14 +400,15 @@ http.createServer(async (req, res) => {
     if (req.method === "POST" && url === "/api/stop") { if (!authed(req)) return json(res, 401, { error: "token inválido" }); stop(); return json(res, 200, { ok: true }); }
     if (req.method === "POST" && url === "/api/wipe") {
       if (!authed(req)) return json(res, 401, { error: "token inválido" });
-      B.U = null; delete disk.U; B.stat = {}; B.U = loadU(); persist(); log("memória apagada", "i"); return json(res, 200, { ok: true });
+      B.U = null; delete disk.U; B.stat = {}; B.U = loadU(); persist(); cloudSave(); log("memória apagada", "i"); return json(res, 200, { ok: true });
     }
     res.writeHead(404); res.end("not found");
   } catch (e) { json(res, 500, { error: e.message }); }
 }).listen(PORT, async () => {
   console.log("ouvindo na porta " + PORT + (PUBLIC_URL ? " · keep-alive em " + PUBLIC_URL : " · keep-alive DESLIGADO (defina PUBLIC_URL)"));
   setTimeout(selfPing, 30000);
-  B.U = loadU();
+  await cloudLoad();
+  B.U = loadU(); READY = true;
   const c0 = cachedTest(); if (c0) { ST.result = c0; ST.fair = c0.fair; ST.biased = c0.biased; ST.seq = c0.seq; log("autoteste em cache aprovado (<24h)", "w"); }
   else selfTest().then(r => log("autoteste: " + (r.pass ? "aprovado" : "REPROVADO"), r.pass ? "w" : "l"));
   if (process.env.PARADICE_TOKEN) start(process.env.PARADICE_TOKEN, process.env.CONSENT_REAL === "1").catch(e => log("autostart falhou: " + e.message, "l"));
