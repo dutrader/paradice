@@ -131,6 +131,16 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
   <div id="byCur" class="small mono muted" style="margin-top:6px">—</div>
 </section>
 
+<section id="evol">
+  <h2>Evolução dos agentes</h2>
+  <p class="small muted" style="margin:8px 0 0">Agentes treinados contra agentes aleatórios, com a mesma banca e os mesmos rolls, por até 300 jogadas. "Quebrou" = perdeu metade da banca. É uma medição virtual: não gasta apostas e não entra no z.</p>
+  <div id="evVerdict" class="verdict neutral">Coletando…</div>
+  <div id="evBody" style="display:none">
+    <div id="evTable" class="kpi" style="margin-top:10px"></div>
+    <div style="margin-top:12px"><label>% que quebrou ao longo do treino (quanto mais baixo, melhor) · <span style="color:#4ceccd">treinados</span> · <span style="color:#f0b23c">aleatórios</span></label><canvas id="evChart" class="chart"></canvas></div>
+  </div>
+</section>
+
 <section>
   <h2>5 · Enxame</h2>
   <p class="small muted" style="margin:8px 0 0" id="autoStat">—</p>
@@ -244,9 +254,26 @@ function draw(){
   $("altStats").innerHTML=as.length?as.map(([k,x])=>`${k}: ${x.n.toLocaleString("pt-BR")} lances virtuais · retorno ${fmt(x.vp/x.vv*100,2)}% do volume`).join("<br>"):"sem lances ainda";
   $("book").innerHTML=TIERS.map(t=>{const top=U.agents.flatMap(a=>Object.entries((a.book||{})[t]||{}).map(([k,x])=>[k,x,a.name])).filter(x=>x[1].n>=5).sort((x,y)=>y[1].sum/y[1].n-x[1].sum/x[1].n).slice(0,4);
     return `<div><h4>saldo ${t==="medio"?"médio":t}</h4>${top.length?top.map(([k,x,nm])=>{const[s,d]=k.split("|");return `${nm}: ${s} por ${d} jogada${d>1?"s":""}: ${fmt((Math.exp(x.sum/x.n)-1)*100,2)}% por período (${x.n} testes)`}).join("<br>"):"ainda testando"}</div>`}).join("");
-  renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
+  renderEvol(U);renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
   const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
   if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);
+}
+function renderEvol(U){
+  const ev=U.ev,h=(ev&&ev.hist)||[],v=$("evVerdict");
+  $("evBody").style.display=h.length?"":"none";
+  if(!h.length){v.className="verdict neutral";v.textContent=`Coletando a primeira medição (${ev?ev.n:0}/300 pares)…`;return}
+  const last=h.slice(-5),av=(k,f)=>last.reduce((s,x)=>s+x[k][f],0)/last.length,p=x=>fmt(x*100,1)+"%";
+  const tb=av("t","broke"),rb=av("r","broke"),se=Math.sqrt((tb*(1-tb)+rb*(1-rb))/(300*last.length))*2;
+  if(h.length<3){v.className="verdict neutral";v.textContent=`Primeiros números chegando (${h.length}/3 medições para dar um veredito).`}
+  else if(rb-tb>Math.max(.02,3*se)){v.className="verdict ok";v.textContent=`Os agentes treinados estão melhores: quebram ${p(tb)} das vezes, contra ${p(rb)} dos aleatórios.`}
+  else if(tb-rb>Math.max(.02,3*se)){v.className="verdict bad";v.textContent=`Os agentes treinados estão piores que os aleatórios: quebram ${p(tb)} das vezes, contra ${p(rb)}.`}
+  else{v.className="verdict neutral";v.textContent=`Ainda sem diferença clara entre treinados (${p(tb)}) e aleatórios (${p(rb)}).`}
+  const row=(t,f,fm)=>`<div><span class="small muted">${t}</span><b><span style="color:#4ceccd">${fm(av("t",f))}</span> · <span style="color:#f0b23c">${fm(av("r",f))}</span></b></div>`;
+  $("evTable").innerHTML=row("Quebrou","broke",p)+row("Jogadas que durou","bets",x=>fmt(x,0))+row("Saldo no final","left",p)+row("Aposta média (% da banca)","stake",x=>fmt(x*100,2)+"%");
+  const cv=$("evChart"),ctx=sizeCanvas(cv),W_=cv.width,H=cv.height,d=window.devicePixelRatio||1,mx=Math.max(.05,...h.map(x=>Math.max(x.t.broke,x.r.broke)))*1.15,L=34*d;
+  ctx.clearRect(0,0,W_,H);ctx.font=10*d+"px sans-serif";ctx.fillStyle="#8b98ab";ctx.fillText(p(mx),4*d,12*d);ctx.fillText("0%",4*d,H-5*d);
+  for(const[k,c]of[["t","#4ceccd"],["r","#f0b23c"]]){ctx.strokeStyle=ctx.fillStyle=c;ctx.lineWidth=1.6*d;ctx.beginPath();
+    h.forEach((x,i)=>{const px=L+i/Math.max(1,h.length-1)*(W_-L-6*d),py=H-6*d-x[k].broke/mx*(H-14*d);i?ctx.lineTo(px,py):ctx.moveTo(px,py);if(h.length<2)ctx.fillRect(px,py-2*d,4*d,4*d)});ctx.stroke()}
 }
 function renderHeat(U){
   const grid=(title,st)=>{let h=`<div><h4>${title}</h4><div class="hg"><span></span>${CHANCES.map(c=>`<span>${c}</span>`).join("")}`;

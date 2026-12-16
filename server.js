@@ -183,6 +183,7 @@ async function trainStep() {
     // TODOS os agentes vivos jogam este roll na banca virtual: o roll revela o desfecho de qualquer braço,
     // então cada agente decide ANTES de ver o roll (só com o que veio até o roll anterior) e é liquidado depois.
     // Resultado: cada roll ensina N agentes (8x mais aprendizado por aposta real, sem nenhuma requisição extra).
+    E.evalStep(U, res.roll);                      // nota de evolução (só medição), antes de o roll entrar na memória
     U.scale = 1;
     for (const ag of U.agents) {
       if (ag.dead) continue;
@@ -306,7 +307,7 @@ function snapshot() {
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
-      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, as: U.as, coinMin: U.coinMin, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta },
+      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, as: U.as, coinMin: U.coinMin, ev: U.ev, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta },
     log: LOG.slice(0, 150) };
 }
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };

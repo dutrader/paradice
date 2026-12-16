@@ -232,6 +232,41 @@ function refreshDrift(U){const w=U.rolls.slice(-400);if(w.length<100){return}
   ARMS.forEach(a=>{const[lo,hi]=dice.zone(a.target,a.side);let c=0;for(const r of w)if(r>=lo&&r<=hi)c++;U.drift[a.i]=a.chance/100-c/w.length})}
 function refreshEdge(U){U.edge=bestZ(U);U.risk=U.edge.z>=POL.zEdge?1:.25}
 
+/* ---- NOTA DE EVOLUÇÃO: agente treinado x agente aleatório, mesma banca e mesmos rolls ----
+   É só medição: não aposta nada no site, não ensina ninguém e não entra no z.
+   Cada par joga até as duas bancas caírem à metade ou completarem evBets jogadas. */
+const EVC={pairs:16,bets:300,block:300};
+const PROBES=new WeakMap();
+const evZero=()=>({broke:0,bets:0,left:0,stake:0});
+function mkProbe(U,trained,c0){
+  const alive=U.agents.filter(a=>!a.dead),src=trained&&alive.length?pick(alive):null;
+  const a=new Agent(0,src?{...src.g}:randomGenome(),POL.paperBank);
+  a.startRun=function(){const t=tierOf(this,U.coinMin);let best=null,top=-Infinity;
+    for(const[k,x]of Object.entries(src&&src.book[t]||{})){const v=x.sum/(x.n+5);if(x.n>=5&&v>top){top=v;best=k}}
+    const[s,d]=best?best.split("|"):bookPick({},t);this.cur=s;this.run={t,d:+d,n:0,c0:this.coin}};
+  a.coin=c0;return{a,c0,n:0,stake:0,done:false,broke:false}}
+function probeBet(U,p,roll){if(p.done)return;const a=p.a,min=U.coinMin;
+  if(!a.run||a.run.n>=a.run.d)a.startRun();
+  const arm=a.chooseArm(U),bet=Math.min(a.coin,Math.max(min,a.stake(U,arm,a.bank)/a.bank*a.coin)),win=dice.wins(roll,arm.target,arm.side);
+  p.stake+=bet/a.coin;a.coin+=win?bet*(F(U)/arm.chance-1):-bet;a.bank=a.start*a.coin/p.c0;
+  a.bets++;p.n++;a.run.n++;
+  if(win){a.winStreak++;a.lossStreak=0;a.unit=Math.max(0,a.unit-1)}else{a.lossStreak++;a.winStreak=0;a.unit++}
+  if(a.bank>=a.sstart*(1+a.g.target)||a.bank<=a.sstart*(1-a.g.stop))a.sstart=a.bank;
+  if(a.coin<=p.c0*.5){p.done=p.broke=true}else if(p.n>=EVC.bets)p.done=true}
+function evalStep(U,roll,control){   // chamar ANTES de observe(): a decisão não pode ver o roll atual
+  let ps=PROBES.get(U);if(!ps)PROBES.set(U,ps=[]);
+  const ev=U.ev||(U.ev={n:0,t:evZero(),r:evZero(),hist:[]});
+  for(let i=0;i<EVC.pairs;i++){
+    if(!ps[i]){const c0=drawCoin(U.coinMin)*100;ps[i]={t:mkProbe(U,!control,c0),r:mkProbe(U,false,c0)}}
+    const q=ps[i];probeBet(U,q.t,roll);probeBet(U,q.r,roll);
+    if(q.t.done&&q.r.done){
+      for(const k of["t","r"]){const p=q[k],s=ev[k];s.broke+=p.broke;s.bets+=p.n;s.left+=Math.min(p.a.coin/p.c0,3);s.stake+=p.stake/p.n}
+      ps[i]=null;
+      if(++ev.n>=EVC.block){const f=s=>({broke:s.broke/ev.n,bets:s.bets/ev.n,left:s.left/ev.n,stake:s.stake/ev.n});
+        ev.hist.push({rolls:U.bets,t:f(ev.t),r:f(ev.r)});if(ev.hist.length>200)ev.hist.shift();
+        ev.n=0;ev.t=evZero();ev.r=evZero()}}
+  }}
+
 /* ---- SIMULAÇÃO / AUTOTESTE ---- */
 function simBet(U,amt,arm){
   let roll=Math.floor(Math.random()*10000)/100;
@@ -275,5 +310,5 @@ function selfTest(){
   return ST.promise}
 
 
-if(typeof module!=="undefined"&&module.exports)module.exports={VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
+if(typeof module!=="undefined"&&module.exports)module.exports={evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
   bestZ,diagStats,simTick,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};
