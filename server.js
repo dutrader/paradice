@@ -8,14 +8,14 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const E = require("./engine.js");
-const { POL, ARMS, HOOK, STORE, ST, mkU, buildSwarm, Agent, settle, refreshEdge, evolve, genReady, selfTest, cachedTest,
+const { POL, ARMS, CHANCES, tierOf, HOOK, STORE, ST, mkU, buildSwarm, Agent, settle, refreshEdge, evolve, genReady, selfTest, cachedTest,
         dice, fmt, clamp, W, wSE, ctxOf } = E;
 
 const ENDPOINT = process.env.UPSTREAM || "https://api.paradice.in/api.php";
 const PORT = process.env.PORT || 3000;
 const DATA = process.env.DATA_DIR || path.join(__dirname, "data");
 const FILE = path.join(DATA, "state.json");
-if (process.env.MAX_ROLLS_PER_SEC) POL.maxRps = +process.env.MAX_ROLLS_PER_SEC;
+if (process.env.BET_INTERVAL_MS) POL.betInterval = +process.env.BET_INTERVAL_MS;   // intervalo entre o início de uma jogada e o da próxima
 if (process.env.TRAIN_DELAY_MS) POL.trainDelay = +process.env.TRAIN_DELAY_MS;   // só para testes
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -28,6 +28,7 @@ STORE.set = (k, v) => { disk[k] = v; dirty = true; };
 function persist() {
   if (B.U) disk.U = B.U;
   disk.stat = B.stat; disk.tu = B.tu; disk.v = E.VER;
+  if (B.phase === "trade") disk.trade = { cur: B.tradeCur, start: B.tradeStart, peak: B.tradePeak };
   try { fs.writeFileSync(FILE + ".tmp", JSON.stringify(disk)); fs.renameSync(FILE + ".tmp", FILE); dirty = false; } catch (e) { console.error("persist:", e.message); }
 }
 setInterval(() => { if (dirty || B.running) persist(); }, 30000);
@@ -45,7 +46,7 @@ const log = (m, c) => HOOK.log(m, c);
 /* ---------- estado do robô ---------- */
 const B = { token: "", consent: false, running: false, phase: "idle", status: "aguardando o Bet Token", login: "",
   wallets: {}, walletsAt: 0, tradeCur: null, tradeStart: 0, tradePeak: 0, loopId: 0, beat: 0, fails: 0, delay: POL.trainDelay,
-  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], batch: 1, batchOff: false, batchBad: 0, okStreak: 0, tu: disk.tu || {}, rpsCap: POL.rpsStart, rpsOk: 0 };
+  lat: null, U: null, stat: disk.stat || {}, rr: 0, startedAt: 0, trainCur: null, cool: {}, win: [], tu: disk.tu || {} };
 const stat = c => (B.stat[c] = B.stat[c] || { bets: 0, wagered: 0, pnl: 0 });
 
 function loadU() {
@@ -108,25 +109,12 @@ async function liveBet(U, amt, arm, cur) {
   const b = d?.rollDice; if (!b) throw new ApiError("transient", "resposta sem rollDice");
   return parseBet(U, b, cur);
 }
-// Lote: várias apostas numa só requisição (mutações com alias rodam em ordem). Devolve os resultados que chegaram + o 1º erro, se houver.
-const FIELDS = "id roll number rollSide win betAmount winAmount multiplier chance game user{id login wallets{currency balance}}";
-async function liveBatch(U, bets, cur) {
-  const head = bets.map((_, i) => `$n${i}:Float!,$b${i}:Float!,$s${i}:RollSideEnum!`).join(",");
-  const body = bets.map((_, i) => `r${i}:rollDice(number:$n${i},betAmount:$b${i},side:$s${i},currency:$c){${FIELDS}}`).join(" ");
-  const vars = { c: cur }; bets.forEach((b, i) => { vars["n" + i] = +b.arm.target.toFixed(2); vars["b" + i] = +b.amt.toFixed(8); vars["s" + i] = b.arm.side; });
-  const { json, res } = await gqlRaw(`mutation batch($c:CurrencyEnum!,${head}){${body}}`, vars);
-  const out = [];
-  for (let i = 0; i < bets.length; i++) { const r = json.data?.["r" + i]; if (!r) break; out.push(parseBet(U, r, cur)); }
-  return { results: out, error: out.length < bets.length ? (errOf(json, res) || new ApiError("transient", "resposta de lote incompleta")) : null };
-}
-
 /* ---------- política 24/7: TREINO (PRDC, para sempre) ⇄ OPERAÇÃO (moeda real, só com vantagem validada) ---------- */
 const minBetOf = (U, cur) => U.minBets[cur] || 1e-8;
 function realWallet() {
   return POL.currencyPrio.filter(c => c !== POL.trainCur).map(c => ({ cur: c, bal: B.wallets[c] || 0 })).find(w => w.bal >= POL.dust);
 }
-// Moeda de treino: PRDC (sem valor). Se não houver saldo, o robô NÃO espera: joga apostas mínimas numa moeda real,
-// com orçamento de perda de 10% do saldo por janela de 24 h (renova sozinho) — assim nunca fica parado.
+// Moeda de treino: somente PRDC. Sem saldo de PRDC o robô aguarda e reverifica a cada 1 min.
 function tuitionLeft(cur) {
   const bal = B.wallets[cur] || 0, now = Date.now(); let t = B.tu[cur];
   if (!t || now - t.at > 864e5) t = B.tu[cur] = { at: now, start: bal };
@@ -136,14 +124,14 @@ function pickTrainCur() {
   const now = Date.now(), U = B.U, ok = (cur, real) => (B.cool[cur] || 0) <= now && (B.wallets[cur] || 0) > 0
     && minBetOf(U, cur) <= (B.wallets[cur] || 0) * .2 && (!real || ((B.wallets[cur] || 0) >= POL.dust && tuitionLeft(cur) > minBetOf(U, cur) * 5));
   if (ok(POL.trainCur, false)) return POL.trainCur;
-  return POL.currencyPrio.filter(c => c !== POL.trainCur).find(c => ok(c, true)) || null;
+  return null;   // treino é só em PRDC; outras moedas só na operação, depois da validação
 }
 function testOk() { const t = ST.result || cachedTest(); return !!(t && t.pass); }
 function exitTrade(reason) {
   const U = B.U;
   log(`■ operação em ${B.tradeCur} encerrada: ${reason}. Voltando ao treino em ${POL.trainCur} (nova tentativa só após ${POL.cooldownMs / 36e5} h).`, "i");
-  U.cand = null; U.noTradeUntil = Date.now() + POL.cooldownMs; U.nextCandAt = U.bets + POL.candGapBets;
-  B.phase = "train"; B.tradeCur = null; persist();
+  U.cand = null; B.plan = null; U.noTradeUntil = Date.now() + POL.cooldownMs; U.nextCandAt = U.bets + POL.candGapBets;
+  B.phase = "train"; B.tradeCur = null; delete disk.trade; persist();
 }
 function decidePhase() {
   const U = B.U, now = Date.now();
@@ -161,8 +149,9 @@ function decidePhase() {
       log(`vantagem VALIDADA fora da amostra: ${E.armLabel({ arm: U.cand.arm, ctx: U.cand.ctx })} z=${fmt(z, 2)}`, "w");
       const w = realWallet();
       if (B.consent && testOk() && now >= U.noTradeUntil && w) {
-        B.phase = "trade"; B.tradeCur = w.cur; B.tradeStart = w.bal; B.tradePeak = 0;
-        log(`▶ operando ${w.cur} (saldo ${w.bal}) com stop-loss de ${POL.lossBudget * 100}%`, "w"); return;
+        const old = disk.trade && disk.trade.cur === w.cur ? disk.trade : null;   // operação interrompida por reinício: mantém o stop-loss original
+        B.phase = "trade"; B.tradeCur = w.cur; B.tradeStart = old ? old.start : w.bal; B.tradePeak = old ? old.peak : 0; persist();
+        log(`▶ operando ${w.cur} (saldo ${w.bal}) com stop-loss de ${POL.lossBudget * 100}% sobre o saldo inicial de ${B.tradeStart}`, "w"); return;
       }
       log("validada, mas operar moeda real não está liberado (consentimento, autoteste, cooldown ou saldo). Segue treinando.", "i");
     } else log(`candidato REFUTADO em rolls novos (z=${fmt(z, 2)}): era ruído. Segue treinando.`, "i");
@@ -185,21 +174,19 @@ async function trainStep() {
   const U = B.U, cur = B.trainCur, alive = U.agents.filter(a => !a.dead);
   if (!alive.length) { evolve(U); return 0; }
   const amt = minBetOf(U, cur);                   // treino: aposta mínima (o roll ensina igual, a perda esperada é desprezível)
-  U.lastAmt = amt;
-  const K = B.batchOff ? 1 : B.batch, bets = [];
-  for (let i = 0; i < K; i++) { const a = alive[U.rr++ % alive.length]; bets.push({ a, arm: a.chooseArm(U), amt }); }
-  let results, error = null;
-  if (K === 1) { try { results = [await liveBet(U, amt, bets[0].arm, cur)]; } catch (e) { results = []; error = e; } }
-  else ({ results, error } = await liveBatch(U, bets, cur));
+  U.lastAmt = amt; U.coinMin = amt;
+  const t0 = Date.now(), owner = alive[U.rr++ % alive.length];
+  const results = [await liveBet(U, amt, owner.chooseArm(U), cur)];   // uma jogada por requisição
+  B.amountFix = 0;
   for (let i = 0; i < results.length; i++) {      // processa na ordem em que o servidor sorteou (contexto do roll anterior preservado)
-    const { a: owner, arm: ownArm } = bets[i], res = results[i];
+    const res = results[i];
     // TODOS os agentes vivos jogam este roll na banca virtual: o roll revela o desfecho de qualquer braço,
     // então cada agente decide ANTES de ver o roll (só com o que veio até o roll anterior) e é liquidado depois.
     // Resultado: cada roll ensina N agentes (8x mais aprendizado por aposta real, sem nenhuma requisição extra).
     U.scale = 1;
     for (const ag of U.agents) {
       if (ag.dead) continue;
-      const arm = ag === owner ? ownArm : ag.chooseArm(U), vamt = ag.stake(U, arm, ag.bank);
+      const arm = ag.chooseArm(U), vamt = ag.stake(U, arm, ag.bank);
       const win = dice.wins(res.roll, arm.target, arm.side), m = E.F(U) / arm.chance;
       const vres = { roll: res.roll, win, bet: vamt, mult: m, profit: win ? vamt * (m - 1) : -vamt };
       ag.learn(U, vres); U.vp = (U.vp || 0) + vres.profit; U.vv = (U.vv || 0) + vres.bet;
@@ -208,45 +195,52 @@ async function trainStep() {
     refreshEdge(U); if (genReady(U)) evolve(U);
   }
   note(results.length);
-  if (error) {                                    // resultados parciais já foram contabilizados; agora trata o erro
-    if (K > 1) {
-      if (error.kind === "rate") B.batch = Math.max(1, B.batch >> 1);
-      else if (error.gql && error.kind === "transient" && results.length === 0) {   // lote recusado ≠ falha de rede: recua sem espera
-        B.batch = Math.max(1, B.batch >> 1);
-        if (++B.batchBad >= 2) { B.batchOff = true; B.batch = 1; log(`a API não aceitou apostas em lote (${error.message}); sigo com 1 por requisição`, "i"); }
-        return 0;
-      }
-    }
-    throw error;
-  }
-  if (K > 1) B.batchBad = 0;
-  if (!B.batchOff && ++B.okStreak >= 3 && B.batch < POL.maxBatch) { B.batch = Math.min(POL.maxBatch, B.batch * 2); B.okStreak = 0; }
   B.delay = B.delay < 20 ? POL.trainDelay : B.delay * .9;
-  B.status = `treinando em ${cur}${cur === POL.trainCur ? "" : " (aposta mínima, orçamento 24h)"} · ${U.bets} rolls · ${fmt(rate(), 1)} rolls/s (lote ${K}) · melhor z ${fmt(U.edge.z, 2)} (limiar ${POL.zEdge})` + (U.cand ? ` · validando candidato ${U.cand.w.n}/${POL.validateN}` : "");
-  // controlador de velocidade adaptativo (AIMD): sobe 15% a cada 8 lotes sem erro, corta pela metade ao primeiro limite de taxa.
-  // POL.maxRps (env MAX_ROLLS_PER_SEC) é só o teto absoluto.
-  if (++B.rpsOk >= 8) { B.rpsOk = 0; B.rpsCap = Math.min(POL.maxRps, B.rpsCap * 1.15); }
-  const floor = Math.max(0, Math.round(1000 * results.length / B.rpsCap) - (B.lat || 0));
-  return Math.max(B.delay, floor);
+  B.status = `treinando em ${cur}${cur === POL.trainCur ? "" : " (aposta mínima, orçamento 24h)"} · ${U.bets} rolls · ${fmt(rate(), 1)} rolls/s · melhor z ${fmt(U.edge.z, 2)} (limiar ${POL.zEdge})` + (U.cand ? ` · validando candidato ${U.cand.w.n}/${POL.validateN}` : "");
+  return Math.max(B.delay, POL.betInterval - (Date.now() - t0));   // desconta o tempo que a requisição já levou
+}
+// Operação real: olha o saldo da moeda, classifica (cada agente com os próprios cortes) e pega a melhor
+// combinação estratégia + nº de jogadas que algum agente aprendeu para essa faixa. Ao fim do período, decide de novo.
+function tradePlan(U, cur, bal, arm) {
+  if (B.plan && B.plan.cur === cur && B.plan.left > 0) return B.plan;
+  const min = minBetOf(U, cur); let best = null;
+  for (const ag of U.agents) {
+    if (ag.dead) continue;
+    const tier = tierOf(ag, min, bal);
+    for (const [k, x] of Object.entries(ag.book?.[tier] || {})) {
+      const score = x.sum / (x.n + 5);
+      if (x.n >= 5 && (!best || score > best.score)) best = { score, k, tier, ag };
+    }
+  }
+  if (!best) return B.plan = null;   // ninguém aprendeu nada para essa faixa ainda: joga só o braço validado
+  const [s, d] = best.k.split("|"), p = new Agent(best.ag.id, { ...best.ag.g }, 1), own = p.altLevels();
+  p.cur = s;
+  const levels = CHANCES.filter(ch => own.includes(ch) || ch === arm.chance);   // o multiplicador validado sempre faz parte
+  p.altLevels = () => levels;
+  return B.plan = { cur, p, d: +d, left: +d, tier: best.tier, from: best.ag.name };
 }
 async function tradeStep() {
   const U = B.U, c = U.cand, cur = B.tradeCur, arm = ARMS[c.arm], mb = minBetOf(U, cur);
   const bal = B.wallets[cur] || 0, match = c.ctx < 0 || ctxOf(U) === c.ctx;
   const lower = c.w.mean - 1.96 * wSE(c.w), v = Math.max(1e-6, c.w.m2 / Math.max(1, c.w.n - 1));
-  let amt = mb;
-  if (match && lower > 0) amt = Math.max(mb, Math.min(bal * POL.maxBetFrac, .25 * lower / v * bal));   // Kelly/4 sobre o limite inferior
+  const plan = tradePlan(U, cur, bal, arm), ch = plan ? plan.p.altChance() : null;
+  const play = ch == null ? arm : ARMS.find(x => x.side === arm.side && x.chance === ch);
+  let amt = mb;   // Kelly só no multiplicador validado; nos demais, aposta mínima
+  if (play.i === arm.i && match && lower > 0) amt = Math.max(mb, Math.min(bal * POL.maxBetFrac, .25 * lower / v * bal));   // Kelly/4 sobre o limite inferior
   if (mb > bal * .1) return exitTrade("saldo pequeno demais para a aposta mínima"), 0;
   U.lastAmt = amt;
+  const t0 = Date.now();
   const a = U.agents.find(x => !x.dead) || U.agents[0];
-  const res = await liveBet(U, amt, arm, cur); B.amountFix = 0;
-  U.scale = 1; settle(U, a, arm, res); record(cur, res); refreshEdge(U);
+  const res = await liveBet(U, amt, play, cur); B.amountFix = 0;
+  if (plan) { const q = plan.p; q.bets++; q.winStreak = res.win ? q.winStreak + 1 : 0; q.lossStreak = res.win ? 0 : q.lossStreak + 1; plan.left--; }
+  U.scale = 1; settle(U, a, play, res); record(cur, res); refreshEdge(U);
   const pnl = (B.wallets[cur] || 0) - B.tradeStart; B.tradePeak = Math.max(B.tradePeak, pnl);
   const z = c.w.mean / wSE(c.w);
-  B.status = `OPERANDO ${cur} · ${E.armLabel({ arm: c.arm, ctx: c.ctx })} · resultado ${fmt(pnl, 8)} · z da vantagem ${fmt(z, 2)}`;
+  B.status = `OPERANDO ${cur} · ${plan ? `saldo ${plan.tier.replace("medio", "médio")} · ${plan.p.cur} ${plan.d - plan.left}/${plan.d} (${plan.from}) · ` : ""}validado: ${E.armLabel({ arm: c.arm, ctx: c.ctx })} · resultado ${fmt(pnl, 8)} · z da vantagem ${fmt(z, 2)}`;
   if (pnl <= -B.tradeStart * POL.lossBudget) exitTrade(`stop-loss (${fmt(pnl, 8)})`);
   else if (B.tradePeak >= B.tradeStart * POL.lockStart && pnl < B.tradePeak * POL.lockKeep) exitTrade(`trava de lucro (pico ${fmt(B.tradePeak, 8)})`);
   else if (c.w.n >= POL.fadeN && z < POL.fadeZ) exitTrade(`a vantagem sumiu (z=${fmt(z, 2)})`);
-  return Math.max(B.delay, POL.tradeDelay);
+  return Math.max(B.delay, POL.betInterval - (Date.now() - t0));
 }
 function record(cur, res) { const s = stat(cur); s.bets++; s.wagered += res.bet; s.pnl += res.profit; }
 
@@ -255,7 +249,7 @@ async function step() {
   if (!ST.running && (!ST.result || Date.now() - ST.result.ts > 864e5)) { ST.promise = null; selfTest(); }   // renova o autoteste a cada 24 h
   if (Date.now() - B.walletsAt > (B.phase === "wait" ? 60000 : 300000)) await refreshWallets();
   decidePhase();
-  if (B.phase === "wait") { B.status = "sem moeda apostável agora (PRDC zerada e orçamento de 24h esgotado ou saldo em poeira). Reverifico a cada 1 min e retomo sozinho — o orçamento renova em até 24 h."; return 60000; }
+  if (B.phase === "wait") { B.status = "sem saldo de PRDC para treinar. Não uso outra moeda no treino. Reverifico a cada 1 min e retomo sozinho quando houver PRDC."; return 60000; }
   return B.phase === "trade" ? tradeStep() : trainStep();
 }
 async function onErr(e) {
@@ -267,8 +261,7 @@ async function onErr(e) {
     log(`${c} sem saldo para apostar — pausada por 1 h; ${B.trainCur ? "sigo treinando em " + B.trainCur : "aguardando"}`, "l"); return 500;
   }
   if (k === "amount") { await bump(U, e, B.phase === "trade" ? B.tradeCur : B.trainCur, U.lastAmt || 0); return 100; }
-  if (k === "rate") { B.rpsCap = Math.max(5, B.rpsCap * .5); B.rpsOk = 0; log(`limite de taxa: teto adaptativo reduzido para ${B.rpsCap.toFixed(0)} rolls/s`, "i"); }
-  B.fails++; B.okStreak = 0; B.delay = Math.min(10000, Math.max(200, B.delay) * (k === "rate" ? 2 : 1.3));
+  B.fails++; B.delay = Math.min(10000, Math.max(200, B.delay) * (k === "rate" ? 2 : 1.3));
   const wait = Math.min(60000, 1000 * 2 ** Math.min(B.fails, 6));
   B.status = `${k === "rate" ? "limite de taxa" : "falha"}: ${e.message} — nova tentativa em ${Math.round(wait / 1000)}s (nº ${B.fails}); o robô não para`;
   log(B.status, "l"); return wait;
@@ -309,11 +302,11 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), batch: B.batchOff ? 1 : B.batch, batchOff: B.batchOff, rpsCap: B.rpsCap, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
-      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta },
+      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, as: U.as, coinMin: U.coinMin, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta },
     log: LOG.slice(0, 150) };
 }
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };

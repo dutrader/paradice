@@ -94,7 +94,6 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><span class="small muted">Operação real</span><b id="kTrade">bloqueada</b></div>
     <div><span class="small muted">Aposta mín. (treino)</span><b id="kMin">—</b></div>
     <div><span class="small muted">Velocidade</span><b id="kRate">—</b></div>
-    <div><span class="small muted">Apostas por requisição (lote)</span><b id="kBatch">—</b></div>
     <div><span class="small muted">Uniformidade dos rolls (χ², z)</span><b id="kChi">—</b></div>
     <div><span class="small muted">Autocorrelação máx. (z, lag)</span><b id="kAc">—</b></div>
     <div><span class="small muted">Alerta de padrão</span><b id="kFlag">—</b></div>
@@ -138,6 +137,11 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
   <h2 style="margin-top:12px">Mapa de EV por braço (memória compartilhada)</h2>
   <div id="heat" class="heat" style="margin-top:8px"></div>
   <p class="small muted" style="margin:6px 0 0">Verde = retorno estimado positivo, vermelho = negativo (escala ±3%). O 2º e 3º quadros condicionam ao roll anterior.</p>
+  <h2 style="margin-top:14px">Resultado por tipo de alternância do multiplicador</h2>
+  <div id="altStats" class="small mono muted" style="margin-top:6px">—</div>
+  <h2 style="margin-top:14px">O que os agentes aprenderam em cada faixa de saldo</h2>
+  <p class="small muted" style="margin:6px 0 0">Cada agente define o que é saldo baixo, médio e alto na moeda (veja nos cartões deles) e escolhe sozinho a estratégia e por quantas jogadas usá-la. Abaixo, as melhores combinações nos cadernos deles (5+ testes), pelo quanto a banca variou no período.</p>
+  <div id="book" class="heat small mono muted" style="margin-top:8px"></div>
   <div id="agents" style="margin-top:12px"></div>
   <div class="row" style="margin-top:12px"><button id="btnWipe" class="ghost">Apagar memória aprendida</button></div>
   <div class="grid2" style="margin-top:12px">
@@ -210,8 +214,7 @@ function draw(){
   $("kCand").textContent=U.cand?`${armLabel({arm:U.cand.arm,ctx:U.cand.ctx})} · ${U.cand.w.n}/${POL.validateN}`:"nenhum";
   const cd=U.noTradeUntil>Date.now()?` (cooldown até ${new Date(U.noTradeUntil).toLocaleTimeString("pt-BR")})`:"";
   $("kTrade").textContent=trade?`${S.tradeCur} ativa`:(S.consent?"liberada se validar":"bloqueada (sem consentimento)")+cd;
-  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" rolls/s (teto auto "+fmt(S.rpsCap||0,0)+")":"—";
-  $("kBatch").textContent=S.batchOff?"1 (API não aceita lote)":(S.batch||1);
+  $("kMin").textContent=U.minBets[tc]?fmt(U.minBets[tc],8):"descobrindo…";$("kRate").textContent=S.rate!=null?fmt(S.rate,1)+" jogadas/s (alvo: 1 a cada "+POL.betInterval+" ms)":"—";
   const dg=diagStats(U);$("kChi").textContent=dg.n>=500?fmt(dg.chiZ,2)+" (alerta > 4)":"coletando…";
   $("kAc").textContent=dg.n>=500?`${fmt(dg.acZ,2)} · lag ${dg.lag} (alerta > 4,5)`:"coletando…";
   const fl=$("kFlag");fl.textContent=dg.n<500?"—":(dg.flag?"PADRÃO DETECTADO":"nenhum (rolls parecem aleatórios)");fl.style.color=dg.flag?"var(--warn)":"";
@@ -237,6 +240,10 @@ function draw(){
   else if(c&&c[0]>0){v.className="verdict neutral";v.textContent=`O retorno do enxame está positivo (IC ${fmt(c[0]*100,1)}% … ${fmt(c[1]*100,1)}%), mas isso NÃO é vantagem confirmada: com poucas amostras, apostas de chance baixa (pagam 20x–50x) dão sorte facilmente, e o IC normal subestima essa cauda. Só vale o que passar na validação em rolls novos. Continue coletando (referência: 20.000 rolls).`}
   else{v.className="verdict neutral";v.textContent="Sem evidência de vantagem (o IC inclui zero). Segue treinando e vigiando."}
   $("autoStat").textContent=`geração ${U.gen} · mutação ×${U.mutMul.toFixed(2)} · diversidade ${diversity(U).toFixed(2)} · evolui quando todos os agentes vivos têm ${(U.hp||POL).genEvery} lances · config auto: seleção ${(U.hp||POL).selRate}, mutação ${(U.hp||POL).mutBase} · cada roll real ensina todos os agentes`;
+  const as=Object.entries(U.as||{}).filter(x=>x[1].vv>0).sort((x,y)=>y[1].vp/y[1].vv-x[1].vp/x[1].vv);
+  $("altStats").innerHTML=as.length?as.map(([k,x])=>`${k}: ${x.n.toLocaleString("pt-BR")} lances virtuais · retorno ${fmt(x.vp/x.vv*100,2)}% do volume`).join("<br>"):"sem lances ainda";
+  $("book").innerHTML=TIERS.map(t=>{const top=U.agents.flatMap(a=>Object.entries((a.book||{})[t]||{}).map(([k,x])=>[k,x,a.name])).filter(x=>x[1].n>=5).sort((x,y)=>y[1].sum/y[1].n-x[1].sum/x[1].n).slice(0,4);
+    return `<div><h4>saldo ${t==="medio"?"médio":t}</h4>${top.length?top.map(([k,x,nm])=>{const[s,d]=k.split("|");return `${nm}: ${s} por ${d} jogada${d>1?"s":""}: ${fmt((Math.exp(x.sum/x.n)-1)*100,2)}% por período (${x.n} testes)`}).join("<br>"):"ainda testando"}</div>`}).join("");
   renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
   const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
   if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);
@@ -255,7 +262,7 @@ function renderAgents(U){
     <div class="g"><span>regra <b>${a.g.rule}</b></span><span>stake <b>${(a.g.stakeFrac*100).toFixed(2)}%</b></span>
     <span>chance <b>${a.g.chanceMin}–${a.g.chanceMax}</b></span><span>ctx <b>${a.g.ctx?"sim":"não"}</b></span>
     <span>score <b>${fmt(a.score,3)}</b></span><span>apostas <b>${a.bets}</b></span>
-    <span>sessões <b>${a.sess?a.sess.won+"/"+a.sess.n:"—"}</b></span><span>meta/stop <b>+${Math.round((a.g.target||0)*100)}/−${Math.round((a.g.stop||0)*100)}%</b></span></div>
+    <span>sessões <b>${a.sess?a.sess.won+"/"+a.sess.n:"—"}</b></span><span>meta/stop <b>+${Math.round((a.g.target||0)*100)}/−${Math.round((a.g.stop||0)*100)}%</b></span><span style="grid-column:1/-1">${a.coin?`banca <b>${fmt(a.coin,8)}</b> (${tierOf(a,U.coinMin).replace("medio","médio")})<br>`:""}para ele: baixo &lt; <b>${fmt(cutsOf(a,U.coinMin)[0],8)}</b><br>alto ≥ <b>${fmt(cutsOf(a,U.coinMin)[1],8)}</b><br>${a.run?` · jogada <b>${a.run.n}/${a.run.d}</b>`:""}<br>estratégia agora <b>${a.strat}${a.strat!=="livre"?` · x${fmt(F(U)/a.altLevels().at(-1),2)} a x${fmt(F(U)/a.altLevels()[0],2)} · passo ${a.g.altEvery}`:""}</b></span></div>
     <canvas data-id="${a.id}" width="260" height="34"></canvas>
     <div style="margin-top:4px">${a.gov?'<span class="tag">gov</span>':""}${a.dead?'<span class="tag">quebrado</span>':""}</div></div>`).join("");
   document.querySelectorAll("#agents canvas").forEach(cv=>{const a=U.agents.find(x=>x.id==cv.dataset.id);if(!a)return;
