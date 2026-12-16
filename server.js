@@ -18,6 +18,7 @@ const DATA = process.env.DATA_DIR || path.join(__dirname, "data");
 const FILE = path.join(DATA, "state.json");
 if (process.env.BET_INTERVAL_MS) POL.betInterval = +process.env.BET_INTERVAL_MS;   // intervalo entre o início de uma jogada e o da próxima
 if (process.env.TRAIN_DELAY_MS) POL.trainDelay = +process.env.TRAIN_DELAY_MS;   // só para testes
+if (process.env.RAKEBACK) POL.rakeback = +process.env.RAKEBACK / 100;   // % do seu nível (Platina 1 = 11)
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------- persistência ---------- */
@@ -260,7 +261,7 @@ async function trainStep() {
       const arm = ag.chooseArm(U), vamt = ag.stake(U, arm, ag.bank);
       const win = dice.wins(res.roll, arm.target, arm.side), m = E.F(U) / arm.chance;
       const vres = { roll: res.roll, side: arm.side, win, bet: vamt, mult: m, profit: win ? vamt * (m - 1) : -vamt };
-      ag.learn(U, vres); U.vp = (U.vp || 0) + vres.profit; U.vv = (U.vv || 0) + vres.bet;
+      ag.learn(U, vres); if (!ag.sit) { U.vp = (U.vp || 0) + vres.profit; U.vv = (U.vv || 0) + vres.bet; }
     }
     E.observe(U, res); record(cur, res);          // parte compartilhada (contrafactual, detectores, IC) conta UMA vez por roll real
     refreshEdge(U); if (genReady(U)) evolve(U);
@@ -383,11 +384,11 @@ setInterval(selfPing, 4 * 60 * 1000);
 function snapshot() {
   const U = B.U;
   return { t: Date.now(), running: B.running, phase: B.phase, status: B.status, login: B.login, consent: B.consent, lat: B.lat, delay: B.delay,
-    wallets: B.wallets, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, cloud: { on: CL.on, at: CL.at, err: CL.err }, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
+    wallets: B.wallets, rakeback: POL.rakeback, tradeCur: B.tradeCur, rate: rate(), gap: B.gap, cloud: { on: CL.on, at: CL.at, err: CL.err }, trainCur: B.trainCur || POL.trainCur, stat: B.stat, startedAt: B.startedAt,
     test: { running: ST.running, result: ST.result || cachedTest(), fair: ST.fair, biased: ST.biased, seq: ST.seq },
     U: U && { agents: U.agents, shared: U.shared, sharedC: U.sharedC, ret: U.ret, ctl: U.ctl, diff: U.diff, rolls: U.rolls.slice(-1000),
       gen: U.gen, mutMul: U.mutMul, bets: U.bets, edge: U.edge, risk: U.risk, obsFactor: U.obsFactor, obsN: U.obsN, factor: U.factor,
-      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, as: U.as, coinMin: U.coinMin, ev: U.ev, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta },
+      dg: U.dg, minBets: U.minBets, vp: U.vp, vv: U.vv, as: U.as, coinMin: U.coinMin, ev: U.ev, sa: U.sa, cand: U.cand, noTradeUntil: U.noTradeUntil, bestGenome: U.bestGenome, hp: U.hp, meta: U.meta, pred: U.pred && { n: U.pred.n, hit: U.pred.hit, h: U.pred.h, w: U.pred.w, next: U.pred.next, bits: U.pred.bits.slice(-8) } },
     log: LOG.slice(0, 150) };
 }
 const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };

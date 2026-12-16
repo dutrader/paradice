@@ -125,11 +125,21 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><span class="small muted">Sessões no verde (todos os agentes)</span><b id="kSessW">—</b></div>
     <div><span class="small muted">Resultado médio por sessão</span><b id="kSessM">—</b></div>
     <div><span class="small muted">Retorno de todos os agentes (inclui os descartados)</span><b id="kAgg">—</b></div>
+    <div><span class="small muted" id="kRakeL">Rakeback estimado</span><b id="kRake">—</b></div>
+    <div><span class="small muted">Resultado com rakeback (estimado)</span><b id="kNet">—</b></div>
+    <div><span class="small muted">Vantagem da casa após rakeback</span><b id="kEdgeNet">—</b></div>
   </div>
   <div id="verdict" class="verdict neutral">Aguardando…</div>
   <p class="small muted" style="margin:10px 0 0">Os agentes jogam como apostadores profissionais: banca virtual própria, <b>sessões</b> com meta e limite de perda, e estilos (flat, bold, martingale, anti, d'Alembert, Kelly). A taxa de sessões no verde pode passar de 50%, mas é compensada por perdas maiores: o resultado médio por sessão e o retorno somado de <i>todos</i> os agentes (inclusive os descartados) são os números honestos. Eles já incluem a vantagem da casa: num dado justo o esperado é −1% do volume. Os ROIs dos agentes sobreviventes têm viés de sobrevivência (a evolução apaga quem perdeu).</p>
   <h2 style="margin-top:14px">Resultado por moeda (desde o início da memória)</h2>
   <div id="byCur" class="small mono muted" style="margin-top:6px">—</div>
+</section>
+
+<section>
+  <h2>Previsão do próximo roll (alto ≥ 50 ou baixo)</h2>
+  <p class="small muted" style="margin:8px 0 0">Cada previsor chuta antes do roll e só é pontuado em rolls que ainda não viu. Acaso = 50%. Para lucrar é preciso mais de 50,51%. Como são 12 previsores testados juntos, só conta um z acima de 4.</p>
+  <div id="predVerdict" class="verdict neutral">Coletando…</div>
+  <div id="predBody" class="small mono muted" style="margin-top:8px"></div>
 </section>
 
 <section id="evol">
@@ -160,6 +170,23 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
     <div><h2>Rolls (50 faixas)</h2><canvas id="hist" class="chart"></canvas></div>
   </div>
   <div style="margin-top:12px"><label>Banca virtual por agente</label><canvas id="equity" class="chart"></canvas></div>
+</section>
+<section>
+  <h2>Verificador de honestidade (provably fair)</h2>
+  <ol class="small muted">
+    <li>Antes de jogar, anote o hash da server seed, se o site mostrar.</li>
+    <li>Deixe o robô jogar e depois toque em <b>Parar</b>. Não recarregue o servidor.</li>
+    <li>No site, troque a seed para revelar a antiga.</li>
+    <li>Cole abaixo a server seed <b>já trocada</b> e a client seed usada com ela. A conta é feita só neste aparelho.</li>
+  </ol>
+  <div class="row" style="margin-top:10px">
+    <div class="f"><label>Server seed revelada</label><input id="vfServer" autocomplete="off" style="width:100%"></div>
+    <div class="f"><label>Client seed</label><input id="vfClient" autocomplete="off" style="width:100%"></div>
+    <div class="f"><label>Hash anotado antes (opcional)</label><input id="vfHash" autocomplete="off" style="width:100%"></div>
+    <div class="f"><label>Procurar até o nonce</label><input id="vfMax" type="number" value="100000" style="width:100%"></div>
+    <button id="btnVerify" class="primary">Conferir</button>
+  </div>
+  <div id="vfOut" class="status">Aguardando.</div>
 </section>
 <section><h2>6 · Log do servidor</h2><div id="log" style="margin-top:8px"></div></section>
 </main>
@@ -219,6 +246,7 @@ function draw(){
   if(!st)st=S.running?"rodando":"Cole o Bet Token e inicie.";
   $("status").textContent=st;
   if(!S.U){return}
+  if(S.rakeback!=null)POL.rakeback=S.rakeback;
   const U=hyd(S.U),tc=S.trainCur,bal=S.wallets||{};
   $("kPhase").textContent=({train:"treino",trade:"operação real",wait:"aguardando saldo",idle:"parado"})[S.phase]||S.phase;
   $("kBal").textContent=bal[tc]!=null?fmt(bal[tc],8):"—";
@@ -245,6 +273,10 @@ function draw(){
   $("kPnlL").textContent="Resultado em "+cur;$("kVolL").textContent="Volume em "+cur;
   const pe=$("kPnl");pe.textContent=ps?(ps.pnl>0?"+":"")+fmt(ps.pnl,dc):"0";pe.style.color=!ps||ps.pnl===0?"":(ps.pnl>0?"var(--win)":"var(--lose)");
   $("kVol").textContent=ps?fmt(ps.wagered,dc)+` (${ps.bets} apostas)`:"—";
+  const rake=ps?ps.wagered*rakeRate(U):0;
+  $("kRakeL").textContent=`Rakeback estimado (${fmt(POL.rakeback*100,0)}%)`;$("kRake").textContent=fmt(rake,10);
+  const nt=(ps?ps.pnl:0)+rake,ne=$("kNet");ne.textContent=(nt>0?"+":"")+fmt(nt,10);ne.style.color=nt===0?"":(nt>0?"var(--win)":"var(--lose)");
+  $("kEdgeNet").textContent=fmt((100-f)*(1-POL.rakeback),2)+"%";
   const rows=Object.entries(S.stat||{}).map(([c,x])=>`${c}: ${x.bets} apostas · volume ${fmt(x.wagered,8)} · resultado ${x.pnl>0?"+":""}${fmt(x.pnl,8)}${bal[c]!=null?" · saldo "+fmt(bal[c],8):""}`);
   $("byCur").innerHTML=rows.length?rows.join("<br>"):"sem apostas ainda";
   const v=$("verdict");
@@ -258,10 +290,15 @@ function draw(){
   $("altStats").innerHTML=as.length?as.map(([k,x])=>`${k}: ${x.n.toLocaleString("pt-BR")} lances virtuais · retorno ${fmt(x.vp/x.vv*100,2)}% do volume`).join("<br>"):"sem lances ainda";
   $("book").innerHTML=TIERS.map(t=>{const top=U.agents.flatMap(a=>Object.entries((a.book||{})[t]||{}).map(([k,x])=>[k,x,a.name])).filter(x=>x[1].n>=5).sort((x,y)=>y[1].sum/y[1].n-x[1].sum/x[1].n).slice(0,4);
     return `<div><h4>saldo ${t==="medio"?"médio":t}</h4>${top.length?top.map(([k,x,nm])=>{const[s,d]=k.split("|");return `${nm}: ${s} por ${d} jogada${d>1?"s":""}: ${fmt((Math.exp(x.sum/x.n)-1)*100,2)}% por período (${x.n} testes)`}).join("<br>"):"ainda testando"}</div>`}).join("");
-  renderEvol(U);renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
+  renderPred(U);renderEvol(U);renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
   const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
   if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);
 }
+function renderPred(U){const P=U.pred,v=$("predVerdict");if(!P||!P.n)return;
+  const pc=(h)=>fmt(h/P.n*100,2)+"%",z=predZ(P.hit,P.n),best=Math.max(...P.h.map(h=>predZ(h,P.n)),z);
+  v.className="verdict "+(P.n>=5000&&best>=4?"ok":"neutral");
+  v.textContent=`Acerto combinado: ${pc(P.hit)} em ${P.n.toLocaleString("pt-BR")} rolls (z ${fmt(z,2)}). `+(P.n<5000?"Amostra ainda pequena.":best>=4?"Há um previsor acima do acaso: precisa ser confirmado.":"Nenhum previsor vence o acaso.");
+  $("predBody").innerHTML=EXPERTS.map((nm,i)=>[nm,P.h[i],P.w[i]]).sort((a,b)=>b[1]-a[1]).map(([nm,h,w])=>`${nm}: ${pc(h)} · z ${fmt(predZ(h,P.n),2)} · peso ${fmt(w,2)}`).join("<br>")}
 function renderEvol(U){
   const ev=U.ev,h=(ev&&ev.hist)||[],v=$("evVerdict");
   $("evBody").style.display=h.length?"":"none";
@@ -295,6 +332,7 @@ function renderAgents(U){
     <span>chance <b>${a.g.chanceMin}–${a.g.chanceMax}</b></span><span>ctx <b>${a.g.ctx?"sim":"não"}</b></span>
     <span>score <b>${fmt(a.score,3)}</b></span><span>apostas <b>${a.bets}</b></span>
     <span>sessões <b>${a.sess?a.sess.won+"/"+a.sess.n:"—"}</b></span><span>meta/stop <b>+${Math.round((a.g.target||0)*100)}/−${Math.round((a.g.stop||0)*100)}%</b></span><span style="grid-column:1/-1">${a.coin?`banca <b>${fmt(a.coin,8)}</b> (${tierOf(a,U.coinMin).replace("medio","médio")})<br>`:""}para ele: baixo &lt; <b>${fmt(cutsOf(a,U.coinMin)[0],8)}</b><br>alto ≥ <b>${fmt(cutsOf(a,U.coinMin)[1],8)}</b><br>${a.run?` · jogada <b>${a.run.n}/${a.run.d}</b>`:""}<br>estratégia agora <b>${a.strat}${a.strat!=="livre"?` · x${fmt(F(U)/a.altLevels().at(-1),2)} a x${fmt(F(U)/a.altLevels()[0],2)} · passo ${a.g.altEvery}`:""}</b></span></div>
+    <div class="small muted">ficou de fora <b>${a.since||a.skips?fmt((a.skips||0)/Math.max(1,a.bets+(a.skips||0))*100,0):0}%</b> · maior queda <b>${fmt((a.maxDD||0)*100,1)}%</b> · fator de lucro <b>${a.loss?fmt(a.gain/a.loss,2):"—"}</b> · confia no previsor <b>${Math.round((a.g.trust||0)*100)}%</b><br>${(a.g.rules||[]).map(ruleText).join("<br>")||"sem regras próprias"}</div>
     <canvas data-id="${a.id}" width="260" height="34"></canvas>
     <div style="margin-top:4px">${a.gov?'<span class="tag">gov</span>':""}${a.dead?'<span class="tag">quebrado</span>':""}</div></div>`).join("");
   document.querySelectorAll("#agents canvas").forEach(cv=>{const a=U.agents.find(x=>x.id==cv.dataset.id);if(!a)return;
@@ -310,6 +348,38 @@ function drawHist(U){const cv=$("hist"),ctx=sizeCanvas(cv),W_=cv.width,H=cv.heig
   const bins=new Array(50).fill(0),rs=U.rolls.slice(-1000);rs.forEach(r=>bins[Math.min(49,Math.floor(r/2))]++);
   const mx=Math.max(1,...bins),exp=rs.length/50;ctx.fillStyle="#4ceccd";bins.forEach((b,i)=>{const h=b/mx*(H-4);ctx.fillRect(i*W_/50+1,H-h,W_/50-2,h)});
   ctx.strokeStyle="#f0b23c";ctx.beginPath();const ey=H-exp/mx*(H-4);ctx.moveTo(0,ey);ctx.lineTo(W_,ey);ctx.stroke()}
+const hex=buf=>Array.from(new Uint8Array(buf),x=>x.toString(16).padStart(2,"0")).join("");
+// mesma conta da página paradice.in/fairness: HMAC-SHA512(clientSeed:nonce, serverSeed), grupos de 5 caracteres
+const rollFromHash=h=>{for(let i=0;i<25;i++){const n=parseInt(h.slice(i*5,i*5+5),16);if(n<1e6)return n/1e4}return parseInt(h.slice(125),16)/1e4};
+// procura a sequência recebida pelo robô dentro da sequência calculada
+function matchRolls(calc,got){const same=(n,r)=>Math.abs(calc[n]-r)<.01,idx=new Map();
+  calc.forEach((v,n)=>{const k=Math.floor(v*100);(idx.get(k)||idx.set(k,[]).get(k)).push(n)});
+  for(let i=0;i+5<=got.length;i++){const k=Math.round(got[i]*100);
+    for(const n of[k,k-1].flatMap(q=>idx.get(q)||[])){
+      if(n+5>calc.length||![0,1,2,3,4].every(d=>same(n+d,got[i+d])))continue;
+      let ptr=n,ok=0,last=n;
+      for(let j=i;j<got.length;j++)for(let d=0;d<=20&&ptr+d<calc.length;d++)if(same(ptr+d,got[j])){ok++;last=ptr+d;ptr+=d+1;break}
+      return{skipped:i,total:got.length-i,ok,first:n,last}}}
+  return null}
+$("btnVerify").onclick=async()=>{const out=$("vfOut"),ss=$("vfServer").value.trim(),cs=$("vfClient").value.trim(),want=$("vfHash").value.trim().toLowerCase();
+  const got=((SNAP&&SNAP.U&&SNAP.U.rolls)||[]).slice(),max=Math.min(1e6,Math.max(10,+$("vfMax").value||1e5));
+  if(!ss||!cs){out.textContent="Preencha a server seed e a client seed.";return}
+  if(got.length<5){out.textContent="Ainda não há rolls do robô neste painel (são necessários pelo menos 5).";return}
+  if(SNAP.running){out.textContent="Toque em Parar antes de trocar a seed e conferir.";return}
+  $("btnVerify").disabled=true;
+  try{const enc=new TextEncoder();let head="";
+    if(want){const h=await Promise.all(["SHA-256","SHA-512"].map(async a=>hex(await crypto.subtle.digest(a,enc.encode(ss)))));
+      head=h.includes(want)?"✔ O hash anotado corresponde à server seed. ":"✘ O hash anotado não bate (testei SHA-256 e SHA-512 do texto da seed; o site pode usar outro método). "}
+    const key=await crypto.subtle.importKey("raw",enc.encode(ss),{name:"HMAC",hash:"SHA-512"},false,["sign"]),calc=[];
+    for(let n=0;n<max;n+=500){
+      const part=await Promise.all(Array.from({length:Math.min(500,max-n)},(_,i)=>crypto.subtle.sign("HMAC",key,enc.encode(cs+":"+(n+i)))));
+      part.forEach(b=>calc.push(rollFromHash(hex(b))));
+      if(n%5000===0){out.textContent=`Calculando… ${Math.round(n/max*100)}%`;await new Promise(r=>setTimeout(r))}}
+    const m=matchRolls(calc,got);
+    out.textContent=head+(!m?`Nenhuma sequência de 5 rolls bateu até o nonce ${max}. Isso não prova fraude: confira as seeds e aumente o limite.`
+      :`${m.ok===m.total?"✔":"⚠"} ${m.ok} de ${m.total} rolls conferem (nonce ${m.first} a ${m.last}).`+(m.skipped?` ${m.skipped} rolls mais antigos ficaram fora (provavelmente de outra seed).`:"")+(m.ok<m.total?" Os que não bateram podem ser de outra seed ou apostas fora de ordem.":""))
+  }catch(e){out.textContent="Erro ao conferir: "+e.message}
+  $("btnVerify").disabled=false};
 setInterval(poll,3000);poll();
 </script>
 </body>

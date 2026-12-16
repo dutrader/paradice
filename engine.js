@@ -1,12 +1,12 @@
 
 "use strict";
 /* ============================ MOTOR ============================ */
-const VER=4, MEM="paradice-lab-v3-live-", TKEY="paradice-lab-v3-selftest4";
+const VER=4, MEM="paradice-lab-v3-live-", TKEY="paradice-lab-v3-selftest5";
 const ENDPOINT="https://api.paradice.in/api.php";
 const HOOK={render(){},progress(){},log(){}};
 const STORE={get(k){try{return JSON.parse(localStorage.getItem(k)||"null")}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 // Decisões do sistema (nada disso é input do usuário)
-const POL={agents:8,paperBank:10000,genEvery:600,mutMax:1.5,priorN:10,selRate:.4,mutBase:.12,maxBetFrac:.02,
+const POL={rakeback:.11,agents:8,paperBank:10000,genEvery:600,mutMax:1.5,priorN:10,selRate:.4,mutBase:.12,maxBetFrac:.02,
   lossBudget:.20,lockStart:.05,lockKeep:.5,zEdge:3.5,nEdge:300,plantBias:.06,plantSeq:.10,simBets:40000,
   dust:1e-6,betInterval:80,vCap:.05,tuitionFrac:.10,trainDelay:0,tradeDelay:600,maxBatch:25,maxRps:300,rpsStart:20,metaEpoch:10,validateN:20000,validateZ:4,fadeN:1000,fadeZ:1,cooldownMs:6*3600e3,candGapBets:3000,trainCur:"PRDC",concludeZ:2.5,currencyPrio:["USDT","BTC","ETH","LTC","DOGE","TRX","BNB","POL","DASH","PRDC"]};
 const PALETTE=["#4ceccd","#8970e5","#f0b23c","#ef5c78","#63a8ff","#31d68a","#e879c7","#a3e635","#fb923c","#22d3ee"];
@@ -63,10 +63,38 @@ function bestZ(U){let z=-Infinity,arm=-1,ctx=-1,zg=-Infinity,zc=-Infinity;
   return{z,arm,ctx,zg,zc}}
 const armLabel=e=>e.arm<0?"—":`${ARMS[e.arm].side} ${ARMS[e.arm].chance}%`+(e.ctx>=0?(e.ctx===0?" após roll<50":" após roll≥50"):"");
 
+/* ---- PREVISORES: cada um chuta P(próximo roll >= 50) ANTES do roll e é pontuado só em rolls que ainda não viu ---- */
+const EXPERTS=["repetir o último","inverter o último","sequência de 1","sequência de 2","sequência de 3","sequência de 4","quente (20)","quente (100)","quente (1000)","faixa do último roll","rede logística (8 rolls)","hora do dia"];
+const newPred=()=>({n:0,hit:0,w:EXPERTS.map(()=>1),h:EXPERTS.map(()=>0),ctx:{},bits:[],lr:new Array(9).fill(0),dec:-1,p:EXPERTS.map(()=>.5),next:.5,hour:0});
+function predGuess(P){const b=P.bits,L=b.length,last=L?b[L-1]:null,rate=k=>{const c=P.ctx[k];return c?(c[1]+20)/(c[0]+40):.5};
+  const hot=n=>{const s=b.slice(-n);return(s.reduce((a,x)=>a+x,0)+10)/(s.length+20)};
+  let z=P.lr[8];for(let i=0;i<8;i++)z+=P.lr[i]*(L>i?b[L-1-i]*2-1:0);
+  P.hour=new Date().getHours();
+  P.p=[last==null?.5:(last?.51:.49),last==null?.5:(last?.49:.51),...[1,2,3,4].map(k=>rate("m"+k+":"+b.slice(-k).join(""))),
+    hot(20),hot(100),hot(1000),rate("d"+P.dec),1/(1+Math.exp(-z)),rate("h"+P.hour)];
+  let s=0,t=0;P.p.forEach((p,i)=>{s+=P.w[i]*p;t+=P.w[i]});P.next=s/t}
+function predLearn(P,roll){const y=roll>=50?1:0,b=P.bits,L=b.length;
+  const guess=p=>p===.5?(Math.random()<.5?1:0):(p>.5?1:0);
+  P.n++;P.hit+=guess(P.next)===y?1:0;
+  P.p.forEach((p,i)=>{P.h[i]+=guess(p)===y?1:0;P.w[i]*=Math.exp(-2*((p-y)**2-.25))});        // quem erra perde peso
+  const tot=P.w.reduce((a,x)=>a+x,0);P.w=P.w.map(x=>Math.max(.02,x/tot*EXPERTS.length));
+  const add=k=>{const c=P.ctx[k]||(P.ctx[k]=[0,0]);c[0]++;c[1]+=y};
+  for(let k=1;k<=4;k++)if(L>=k)add("m"+k+":"+b.slice(-k).join(""));add("d"+P.dec);add("h"+P.hour);
+  const err=y-P.p[10];for(let i=0;i<8;i++)P.lr[i]=clamp(P.lr[i]*.999+.005*err*(L>i?b[L-1-i]*2-1:0),-2,2);P.lr[8]=clamp(P.lr[8]*.999+.005*err,-2,2);
+  b.push(y);if(b.length>1000)b.shift();P.dec=Math.floor(roll/10);predGuess(P)}
+const predZ=(hit,n)=>n?(hit-n/2)/Math.sqrt(n/4):0;
+
+/* ---- REGRAS que os próprios agentes inventam: "SE condição (n) ENTÃO ação" ---- */
+const CONDS={perdas:"perder N seguidas",vitorias:"ganhar N seguidas",altos:"saírem N rolls altos",baixos:"saírem N rolls baixos",queda:"a banca cair N×3% do topo",confiante:"o previsor tiver confiança N"};
+const ACTS={inverter:"inverte o lado",seguir:"segue o previsor",contrariar:"aposta contra o previsor",reduzir:"reduz a aposta à metade",aumentar:"aumenta a aposta em 50%",pausar:"pausa 2×N jogadas",chance_baixa:"busca multiplicador alto",chance_alta:"busca multiplicador baixo"};
+const newRule=()=>({c:pick(Object.keys(CONDS)),n:1+Math.floor(rnd(6)),a:pick(Object.keys(ACTS))});
+const ruleText=r=>`se ${CONDS[r.c].replace("N",r.n)}, ${ACTS[r.a].replace("N",r.n)}`;
+const proGenes=()=>({trust:+rnd(1).toFixed(2),minEV:Math.random()<.5?-1:+rnd(.02,-.03).toFixed(4),rules:Array.from({length:Math.floor(rnd(4))},newRule)});
+
 /* ---- genoma ---- */
 function randomGenome(){const a=Math.floor(rnd(CHANCES.length)),b=Math.min(CHANCES.length-1,a+Math.floor(rnd(5)));
   return{sideBias:rnd(1),chanceMin:CHANCES[a],chanceMax:CHANCES[b],stakeFrac:+rnd(.03,.002).toFixed(5),rule:pick(RULES),
-    maxStreak:2+Math.floor(rnd(4)),explore:+rnd(.2,.03).toFixed(3),driftWeight:+rnd(.02,0).toFixed(4),ctx:Math.random()<.5?1:0,target:pick(TARGETS),stop:pick(STOPS),cutA:+rnd(6,2).toFixed(2),cutB:+rnd(6,2).toFixed(2),alt:pick(ALTS),altEvery:1+Math.floor(rnd(4))}}
+    maxStreak:2+Math.floor(rnd(4)),explore:+rnd(.2,.03).toFixed(3),driftWeight:+rnd(.02,0).toFixed(4),ctx:Math.random()<.5?1:0,target:pick(TARGETS),stop:pick(STOPS),cutA:+rnd(6,2).toFixed(2),cutB:+rnd(6,2).toFixed(2),alt:pick(ALTS),altEvery:1+Math.floor(rnd(4)),...proGenes()}}
 function cross(a,b){const h={};for(const k of Object.keys(a))h[k]=Math.random()<.5?a[k]:b[k];if(h.chanceMax<h.chanceMin)[h.chanceMin,h.chanceMax]=[h.chanceMax,h.chanceMin];return h}
 function mutate(g,mul,base){const m=(base||POL.mutBase)*mul,h=JSON.parse(JSON.stringify(g));
   if(Math.random()<m)h.sideBias=clamp(h.sideBias+randn()*.2,0,1);
@@ -83,6 +111,12 @@ function mutate(g,mul,base){const m=(base||POL.mutBase)*mul,h=JSON.parse(JSON.st
   if(Math.random()<m)h.driftWeight=+clamp(h.driftWeight+randn()*.005,0,.03).toFixed(4);
   if(Math.random()<m*.5)h.alt=pick(ALTS);
   if(Math.random()<m)h.altEvery=clamp((h.altEvery||1)+Math.round(randn()),1,5);
+  if(Math.random()<m)h.trust=+clamp((h.trust||0)+randn()*.25,0,1).toFixed(2);
+  if(Math.random()<m)h.minEV=Math.random()<.25?-1:+clamp((h.minEV>-1?h.minEV:-.015)+randn()*.006,-.03,.02).toFixed(4);
+  h.rules=h.rules||[];
+  if(Math.random()<m&&h.rules.length<5)h.rules.push(newRule());
+  if(Math.random()<m*.7&&h.rules.length)h.rules.splice(Math.floor(rnd(h.rules.length)),1);
+  if(Math.random()<m&&h.rules.length){const r=h.rules[Math.floor(rnd(h.rules.length))],q=newRule();const k=pick(["c","n","a"]);r[k]=q[k]}
   for(const k of["cutA","cutB"])if(Math.random()<m)h[k]=+clamp(h[k]+randn()*.5,1.5,7.5).toFixed(2);
   return h}
 
@@ -99,16 +133,18 @@ function growthOf(U,res,frac){
   if(arm){const c=ctxOf(U),s=c>=0?U.sharedC[c][arm.i]:U.shared[arm.i],   // condicionada ao roll anterior: pega também dependência entre rolls
       m=f/ch,wins=(s.sum+s.n)/m,k=5000;p=clamp((wins+k*p)/(s.n+k),1e-4,.9999)}
   const x=clamp(frac,0,.99);return p*Math.log(1+x*(res.mult-1))+(1-p)*Math.log(1-x)}
+/* ---- rakeback: devolução de parte da vantagem da casa sobre o volume apostado (não entra no z nem na validação) ---- */
+const rakeRate=U=>POL.rakeback*Math.max(0,(100-F(U))/100);   // fração de cada aposta que volta
 /* ---- agente ---- */
 class Agent{
   constructor(id,g,bank){this.id=id;this.g=g;this.name="A"+id;this.color=PALETTE[id%PALETTE.length];
     this.start=bank;this.bank=bank;this.peak=bank;this.maxDD=0;this.bets=0;this.wagered=0;this.winStreak=0;this.lossStreak=0;this.unit=0;
-    this.hist=[1];this.dead=false;this.gov=false;this.born=0;this.rs=W();this.since=0;this.sess={won:0,lost:0,n:0};this.sw=W();this.sstart=bank;this.cur=null;this.run=null;this.book={};this.coin=null}
+    this.hist=[1];this.dead=false;this.sit=false;this.mul=1;this.pause=0;this.skips=0;this.gain=0;this.loss=0;this.gov=false;this.born=0;this.rs=W();this.since=0;this.sess={won:0,lost:0,n:0};this.sw=W();this.sstart=bank;this.cur=null;this.run=null;this.book={};this.coin=null}
   startRun(U){const min=U.coinMin;
     if(!(this.coin>=min*5)||Math.random()<.1)this.coin=drawCoin(min);   // quebrou, ou hora de treinar com outro tamanho de banca
     const t=tierOf(this,min),[s,d]=bookPick(this.book,t);this.cur=s;this.run={t,d,n:0,c0:this.coin}}
   get strat(){return this.cur||this.g.alt||"livre"}
-  static from(o){const g=Object.assign({target:.2,stop:.2,alt:"livre",altEvery:1,cutA:3,cutB:5},o.g),x=Object.assign(new Agent(o.id,g,o.start),o);x.g=g;x.sess=o.sess||{won:0,lost:0,n:0};x.sw=o.sw||W();x.sstart=o.sstart||o.bank||o.start;return x}
+  static from(o){const g=Object.assign({target:.2,stop:.2,alt:"livre",altEvery:1,cutA:3,cutB:5},proGenes(),o.g),x=Object.assign(new Agent(o.id,g,o.start),o);x.g=g;x.sess=o.sess||{won:0,lost:0,n:0};x.sw=o.sw||W();x.sstart=o.sstart||o.bank||o.start;return x}
   get score(){if(this.dead||this.bank<=0)return -Infinity;if(this.rs.n<10)return -1;
     return (this.rs.mean-wSE(this.rs))*1000}
   get winRate(){return this.sess.n?this.sess.won/this.sess.n:null}
@@ -127,8 +163,26 @@ class Agent{
       case"desce_perda":return lv[Math.min(L,ls)];
       case"sobe_ganho":return lv[L-Math.min(L,ws)];}
     return null}
-  chooseArm(U){if(!this.run||!this.run.c0)this.startRun(U);
-    const g=this.g,ac=this.altChance(),allowed=ARMS.filter(a=>ac!=null?a.chance===ac:a.chance>=g.chanceMin&&a.chance<=g.chanceMax),pool=allowed.length?allowed:ARMS;
+  // decisão completa: braço preferido -> confiança no previsor -> regras próprias -> vale a pena apostar?
+  chooseArm(U){let arm=this.pickArm(U);const g=this.g,P=U.pred;this.sit=false;this.mul=1;
+    const flip=side=>ARMS.find(x=>x.chance===arm.chance&&x.side===side),other=s=>s==="ABOVE"?"BELOW":"ABOVE";
+    const fav=P&&P.next<.5?"BELOW":"ABOVE",b=P?P.bits:[],run=(v,n)=>b.length>=n&&b.slice(-n).every(x=>x===v);
+    const proven=U.edge.z>=POL.zEdge;   // com vantagem medida, o profissional explora a vantagem e não improvisa
+    if(!proven&&P&&Math.random()<(g.trust||0))arm=flip(fav);
+    for(const r of proven?[]:g.rules||[]){
+      const on={perdas:this.lossStreak>=r.n,vitorias:this.winStreak>=r.n,altos:run(1,r.n),baixos:run(0,r.n),
+        queda:1-this.bank/this.peak>=r.n*.03,confiante:!!P&&Math.abs(P.next-.5)>=r.n*.005}[r.c];
+      if(!on)continue;
+      if(r.a==="inverter")arm=flip(other(arm.side));else if(r.a==="seguir")arm=flip(fav);else if(r.a==="contrariar")arm=flip(other(fav));
+      else if(r.a==="reduzir")this.mul*=.5;else if(r.a==="aumentar")this.mul*=1.5;
+      else if(r.a==="pausar"){if(!this.pause&&!this.rested)this.pause=2*r.n}
+      else{const i=clamp(CHANCES.indexOf(arm.chance)+(r.a==="chance_baixa"?-2:2),0,CHANCES.length-1);arm=ARMS.find(x=>x.side===arm.side&&x.chance===CHANCES[i])}}
+    this.rested=false;if(proven)this.pause=0;
+    if(this.pause>0){this.pause--;this.sit=true;if(!this.pause)this.rested=true}
+    else if(g.minEV>-1&&Math.random()>=g.explore&&this.post(U,arm.i,g.ctx?ctxOf(U):-1).mean<g.minEV)this.sit=true;
+    return arm}
+  pickArm(U){if(!this.run||!this.run.c0)this.startRun(U);
+    const g=this.g,ac=this.altChance(),allowed=U.edge.z>=POL.zEdge?ARMS:ARMS.filter(a=>ac!=null?a.chance===ac:a.chance>=g.chanceMin&&a.chance<=g.chanceMax),pool=allowed.length?allowed:ARMS;
     if(Math.random()<g.explore)return pick(pool);
     const c=g.ctx?ctxOf(U):-1;let best=-Infinity,arm=pool[0];
     for(const a of pool){const p=this.post(U,a.i,c);
@@ -144,14 +198,17 @@ class Agent{
       case"kelly":{const p=this.post(U,arm.i,this.g.ctx?ctxOf(U):-1),e=p.mean-p.se;st=e>0?clamp(.5*e/p.var,0,g.stakeFrac*3)*ref:base*.1;break}}
     if(this.bets>=300){let ub=-Infinity;for(const a of ARMS){const p=this.post(U,a.i,this.g.ctx?ctxOf(U):-1);ub=Math.max(ub,p.mean+2*p.se)}
       this.gov=ub<0;if(this.gov)st*=.25}
+    st*=this.mul;
     st*=U.risk;   // sem evidência estatística de vantagem → aposta pequena
     return clamp(st,U.minBet,g.rule==="bold"?Math.max(U.minBet,ref):Math.max(U.minBet,ref*POL.vCap))}
   learn(U,res,noAlt){const r=res.profit/res.bet;this.since++;let gc=0;
-    const gp=growthOf(U,res,res.bet/this.bank);welford(this.rs,gp);U.vg=(U.vg||0)+gp;U.vn=(U.vn||0)+1;
+    if(this.sit){this.skips++;welford(this.rs,0);return}   // ficou de fora: não ganha nem perde
+    if(res.profit>0)this.gain+=res.profit;else this.loss-=res.profit;
+    const rk=rakeRate(U),gp=growthOf(U,res,res.bet/this.bank)+Math.log1p(res.bet/this.bank*rk);welford(this.rs,gp);U.vg=(U.vg||0)+gp;U.vn=(U.vn||0)+1;
     if(!noAlt){const s=(U.as||(U.as={}))[this.strat]||(U.as[this.strat]={n:0,vp:0,vv:0});s.n++;s.vp+=res.profit;s.vv+=res.bet}
     if(!noAlt&&this.run&&this.coin>0){   // mesma fração de banca, aplicada ao saldo em moeda, respeitando a aposta mínima
-      const cb=Math.min(this.coin,Math.max(U.coinMin,r8(res.bet/this.bank*this.coin)));gc=growthOf(U,res,cb/this.coin);this.coin=Math.max(0,r8(this.coin+cb*r))}
-    this.bets++;this.bank+=res.profit*U.scale;this.wagered+=res.bet;
+      const cb=Math.min(this.coin,Math.max(U.coinMin,r8(res.bet/this.bank*this.coin)));gc=growthOf(U,res,cb/this.coin)+Math.log1p(cb/this.coin*rk);this.coin=Math.max(0,r8(this.coin+cb*(r+rk)))}
+    this.bets++;this.bank+=(res.profit+res.bet*rk)*U.scale;this.wagered+=res.bet;
     if(res.win){this.winStreak++;this.lossStreak=0;this.unit=Math.max(0,this.unit-1)}else{this.lossStreak++;this.winStreak=0;this.unit++}
     this.peak=Math.max(this.peak,this.bank);this.maxDD=Math.max(this.maxDD,1-this.bank/this.peak);
     if(this.bets%5===0){this.hist.push(this.bank/this.start);if(this.hist.length>300)this.hist.shift()}
@@ -167,7 +224,8 @@ class Agent{
 function buildSwarm(U){U.agents=[];for(let i=0;i<POL.agents;i++)U.agents.push(new Agent(i,randomGenome(),POL.paperBank))}
 function gdist(a,b){const ix=g=>CHANCES.indexOf(g.chanceMin),jx=g=>CHANCES.indexOf(g.chanceMax);
   return Math.abs(a.sideBias-b.sideBias)+(Math.abs(ix(a)-ix(b))+Math.abs(jx(a)-jx(b)))/9+Math.abs(Math.log(a.stakeFrac/b.stakeFrac))/2
-    +(a.rule===b.rule?0:.6)+Math.abs(a.maxStreak-b.maxStreak)/10+Math.abs(a.explore-b.explore)+(!!a.ctx===!!b.ctx?0:.3)+(a.target===b.target?0:.15)+(a.stop===b.stop?0:.15)+((a.alt||"livre")===(b.alt||"livre")?0:.3)}
+    +(a.rule===b.rule?0:.6)+Math.abs(a.maxStreak-b.maxStreak)/10+Math.abs(a.explore-b.explore)+(!!a.ctx===!!b.ctx?0:.3)+(a.target===b.target?0:.15)+(a.stop===b.stop?0:.15)+((a.alt||"livre")===(b.alt||"livre")?0:.3)
+    +Math.abs((a.trust||0)-(b.trust||0))/3+(JSON.stringify(a.rules||[])===JSON.stringify(b.rules||[])?0:.3)}
 function diversity(U){const p=U.agents;let s=0,c=0;for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){s+=gdist(p[i].g,p[j].g);c++}return c?s/c:0}
 // evolui SÓ quando todos os agentes vivos atingiram o mínimo de lances desde a última geração
 const HP=U=>U.hp||POL;
@@ -188,7 +246,7 @@ function metaStep(U){
   m.arm=pk;m.gens=0;m.vp0=U.vg||0;m.vv0=U.vn||0;U.hp={...m.cfg[pk]};
   logLine(`meta-aprendizado: época com nota ${fmt(r,4)} · próxima config #${pk} (seleção ${U.hp.selRate}, mutação ${U.hp.mutBase}, ${U.hp.genEvery} lances/geração)`)}
 function resetAgent(U,a){a.bank=a.start;a.peak=a.start;a.maxDD=0;a.hist=[1];a.dead=false;a.bets=0;a.wagered=0;
-  a.winStreak=a.lossStreak=a.unit=0;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false;a.sess={won:0,lost:0,n:0};a.sw=W();a.sstart=a.start;a.cur=null;a.run=null;a.coin=null}
+  a.winStreak=a.lossStreak=a.unit=0;a.sit=false;a.pause=0;a.skips=0;a.gain=0;a.loss=0;a.mul=1;a.born=U.gen+1;a.rs=W();a.since=0;a.gov=false;a.sess={won:0,lost:0,n:0};a.sw=W();a.sstart=a.start;a.cur=null;a.run=null;a.coin=null}
 function evolve(U){
   const pop=U.agents.slice().sort((x,y)=>y.score-x.score);if(pop.length<2)return;
   const k=Math.max(1,Math.floor(pop.length*(1-HP(U).selRate))),losers=new Set(pop.slice(k));
@@ -210,18 +268,19 @@ function evolve(U){
 
 /* ---- liquidação de uma aposta (comum a sim e live) ---- */
 function settle(U,a,arm,res){
-  a.learn(U,res,U.live);U.vp=(U.vp||0)+res.profit*U.scale;U.vv=(U.vv||0)+res.bet*U.scale;
-  observe(U,res)}
+  a.learn(U,res,U.live);if(!a.sit){U.vp=(U.vp||0)+res.profit*U.scale;U.vv=(U.vv||0)+res.bet*U.scale}
+  observe(U,res,a.sit)}
 // parte compartilhada: UM roll real ensina todos os braços (contrafactual) e alimenta os detectores
-function observe(U,res){
+function observe(U,res,sat){
   const r=res.profit/res.bet;
-  welford(U.ret,r);
+  if(!sat)welford(U.ret,r);
   // aprendizado contrafactual: o roll revela o desfecho de TODOS os braços; controle virtual aleatório no mesmo roll
   const f=F(U),cArm=pick(ARMS),cc=ctxOf(U);let rc=0;
   for(const x of ARMS){const win=dice.wins(res.roll,x.target,x.side),v=win?f/x.chance-1:-1,s=U.shared[x.i];s.n++;s.sum+=v;s.sq+=v*v;if(cc>=0){const t=U.sharedC[cc][x.i];t.n++;t.sum+=v;t.sq+=v*v}if(U.cand&&x.i===U.cand.arm&&(U.cand.ctx<0||cc===U.cand.ctx))welford(U.cand.w,v);if(x===cArm)rc=v}
-  welford(U.ctl,rc);welford(U.diff,r-rc);
-  if(U.collectLate){welford(U.late,r);welford(U.lateCtl,rc);welford(U.lateDiff,r-rc)}
-  U.bets++;U.wagered+=res.bet;U.pnl+=res.profit;U.prev=res.roll;
+  welford(U.ctl,rc);if(!sat)welford(U.diff,r-rc);
+  if(U.collectLate&&!sat){welford(U.late,r);welford(U.lateCtl,rc);welford(U.lateDiff,r-rc)}
+  if(!U.pred){U.pred=newPred();predGuess(U.pred)}predLearn(U.pred,res.roll);
+  U.bets++;if(!sat){U.wagered+=res.bet;U.pnl+=res.profit}U.prev=res.roll;
   diagUpdate(U,res.roll);U.rolls.push(res.roll);if(U.rolls.length>2500)U.rolls.splice(0,500);
   if(U.bets%25===0)refreshDrift(U);
 }
@@ -257,8 +316,9 @@ function mkProbe(U,trained,c0){
 function probeBet(U,p,roll){if(p.done)return;const a=p.a,min=U.coinMin;
   if(!a.run||a.run.n>=a.run.d)a.startRun();
   const arm=a.chooseArm(U),bet=Math.min(a.coin,Math.max(min,a.stake(U,arm,a.bank)/a.bank*a.coin)),win=dice.wins(roll,arm.target,arm.side);
+  if(a.sit){p.n++;a.run.n++;if(p.n>=EVC.bets)p.done=true;return}
   p.stake+=bet/a.coin;a.coin+=win?bet*(F(U)/arm.chance-1):-bet;a.bank=a.start*a.coin/p.c0;
-  a.bets++;p.n++;a.run.n++;
+  a.bets++;p.n++;a.run.n++;a.peak=Math.max(a.peak,a.bank);
   if(win){a.winStreak++;a.lossStreak=0;a.unit=Math.max(0,a.unit-1)}else{a.lossStreak++;a.winStreak=0;a.unit++}
   if(a.bank>=a.sstart*(1+a.g.target)||a.bank<=a.sstart*(1-a.g.stop))a.sstart=a.bank;
   if(a.coin<=p.c0*.5){p.done=p.broke=true}else if(p.n>=EVC.bets)p.done=true}
@@ -319,5 +379,5 @@ function selfTest(){
   return ST.promise}
 
 
-if(typeof module!=="undefined"&&module.exports)module.exports={evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
+if(typeof module!=="undefined"&&module.exports)module.exports={rakeRate,EXPERTS,predZ,ruleText,newPred,evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
   bestZ,diagStats,simTick,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};
