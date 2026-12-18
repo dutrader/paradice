@@ -347,6 +347,56 @@ function evalStep(U,roll,control){   // chamar ANTES de observe(): a decisão n�
         ev.n=0;ev.t=evZero();ev.r=evZero()}}
   }}
 
+/* ---- LABORATÓRIO DE PROGRAMAS DE LUCRO: 24 "modos automáticos" completos que jogam cada roll real na banca virtual ----
+   Cada programa: sequência de multiplicadores, lado, incremento da aposta na perda e no ganho, subir o multiplicador na perda,
+   limite de passos, stop win e stop loss. Cada sessão começa com banca 1; a nota é o lucro médio por sessão (com o rakeback). */
+const LAB_N=24,LAB_EVERY=3000;
+const LOWCH=[2,5,10,20,35];   // chances baixas = multiplicadores altos (x2,8 a x49,5): foco pedido
+const newProg=()=>({base:+(10**rnd(-2,-3.3)).toFixed(5),recover:Math.random()<.6,seq:Array.from({length:1+Math.floor(rnd(4))},()=>pick(Math.random()<.85?LOWCH:CHANCES)).sort((a,b)=>b-a),
+  side:pick(["ABOVE","BELOW","alt","pred","anti"]),conf:pick([0,0,.005,.01,.02]),lossInc:pick([0,25,50,100,150]),winInc:pick([-100,-100,0,25,50]),stepUp:Math.random()<.5,
+  maxStep:2+Math.floor(rnd(8)),stopWin:pick([.03,.05,.1,.2,.5,1]),stopLoss:pick([.1,.2,.3,.5,1])});
+const labState=p=>({debt:0,p,bank:1,sstart:1,scale:1,idx:0,step:0,flip:0,bets:0,ses:W(),sesWin:0,ret:W(),vol:0,pnl:0,elite:false,oos:{ses:W(),ret:W(),win:0,vol:0,pnl:0}});
+function wMerge(a,b){if(!b.n)return;if(!a.n){Object.assign(a,b);return}const n=a.n+b.n,d=b.mean-a.mean;a.m2+=b.m2+d*d*a.n*b.n/n;a.mean+=d*b.n/n;a.n=n}
+const progText2=p=>`${p.side==="alt"?"alterna":p.side==="pred"?"segue o previsor":p.side==="anti"?"contraria o previsor":p.side==="ABOVE"?"acima":"abaixo"} · x${fmt(99/p.seq[0],1)}${p.seq.length>1?" a x"+fmt(99/p.seq[p.seq.length-1],1):""}${p.stepUp?" (sobe na perda)":""}${p.conf?" · multiplicador máximo se o previsor passar de "+fmt(50+p.conf*100,1)+"%":""}${p.recover?" · recupera as perdas na próxima vitória":""} · perda ${p.lossInc?"+"+p.lossInc+"%":"mantém"} · ganho ${p.winInc===-100?"volta à base":p.winInc?"+"+p.winInc+"%":"mantém"} · até ${p.maxStep} passos · base ${fmt(p.base*100,2)}% · win +${p.stopWin*100}% / loss −${p.stopLoss*100}%`;
+function labStep(U,roll){
+  const L=U.lab||(U.lab={gen:0,at:0,list:Array.from({length:LAB_N},()=>labState(newProg()))}),rk=rakeRate(U),f=F(U);
+  for(const s of L.list){const p=s.p;
+    const pn=U.pred?U.pred.next:.5,fav=pn<.5?"BELOW":"ABOVE",
+      // previsor confiante (distância de 50% >= conf): usa o multiplicador mais alto da sequência; senão, o passo normal
+      chance=(p.conf>0&&Math.abs(pn-.5)>=p.conf)?p.seq[p.seq.length-1]:p.seq[Math.min(s.idx,p.seq.length-1)],
+      side=p.side==="alt"?(s.flip%2?"BELOW":"ABOVE"):p.side==="pred"?fav:p.side==="anti"?(fav==="ABOVE"?"BELOW":"ABOVE"):p.side;
+    const arm=ARMS.find(a=>a.side===side&&a.chance===chance),mult=f/chance,unit=s.bank*p.base*s.scale,   // recover: aposta o suficiente para, na próxima vitória, pagar a dívida da sequência e ainda lucrar uma unidade base
+      bet=Math.min(s.bank,p.recover&&s.debt>0?Math.max(unit,(s.debt+s.bank*p.base)/(mult-1)):unit),win=dice.wins(roll,arm.target,arm.side),
+      profit=win?bet*(f/chance-1):-bet,gain=profit+bet*rk;
+    s.debt=win?0:s.debt+bet;s.bank+=gain;s.bets++;s.vol+=bet;s.pnl+=gain;welford(s.ret,gain/bet);s.flip++;
+    if(win){s.step=0;if(p.winInc===-100){s.scale=1;s.idx=0}else s.scale=Math.min(64,s.scale*(1+p.winInc/100))}
+    else{s.step++;s.scale=Math.min(64,s.scale*(1+p.lossInc/100));if(p.stepUp)s.idx=Math.min(p.seq.length-1,s.idx+1);
+      if(s.step>p.maxStep){s.step=0;s.scale=1;s.idx=0}}   // desiste da perseguição
+    if(s.bank>=s.sstart*(1+p.stopWin)||s.bank<=s.sstart*(1-p.stopLoss)||s.bank<1e-6){
+      const r=s.bank/s.sstart-1;welford(s.ses,r);if(r>0)s.sesWin++;s.bank=1;s.sstart=1;s.scale=1;s.idx=0;s.step=0}}
+  if(++L.at>=LAB_EVERY)labEvolve(U)}
+// Seleção usa só a geração atual. O resultado EXIBIDO (oos) soma apenas gerações jogadas depois de o programa já ter sido escolhido: sem viés de sorte.
+const labScore=s=>s.ses.n<8?-Infinity:s.ses.mean-wSE(s.ses);
+function labEvolve(U){const L=U.lab;L.at=0;L.gen++;
+  for(const s of L.list)if(s.elite){wMerge(s.oos.ses,s.ses);wMerge(s.oos.ret,s.ret);s.oos.win+=s.sesWin;s.oos.vol+=s.vol;s.oos.pnl+=s.pnl}
+  const rank=L.list.slice().sort((a,b)=>labScore(b)-labScore(a)),keep=rank.slice(0,8);
+  for(const s of keep){s.elite=true;s.ses=W();s.ret=W();s.sesWin=0;s.vol=0;s.pnl=0;s.bank=1;s.sstart=1;s.scale=1;s.idx=0;s.step=0}
+  const mut=p=>{const q=JSON.parse(JSON.stringify(p));
+    if(Math.random()<.4)q.base=+clamp(q.base*Math.exp(randn()*.5),.0003,.03).toFixed(5);
+    if(Math.random()<.4)q.seq=q.seq.map(c=>Math.random()<.3?pick(LOWCH):c).sort((a,b)=>b-a);if(Math.random()<.1)q.recover=!q.recover;
+    if(Math.random()<.2)q.seq.length<6?q.seq.push(pick(LOWCH)):q.seq.pop(),q.seq.sort((a,b)=>b-a);
+    if(!q.seq.length)q.seq=[pick(CHANCES)];
+    if(Math.random()<.3)q.lossInc=pick([0,25,50,100,150]);if(Math.random()<.3)q.winInc=pick([-100,-100,0,25,50]);
+    if(Math.random()<.2)q.side=pick(["ABOVE","BELOW","alt","pred","anti"]);if(Math.random()<.2)q.conf=pick([0,.005,.01,.02]);if(Math.random()<.2)q.stepUp=!q.stepUp;
+    if(Math.random()<.3)q.maxStep=clamp(q.maxStep+Math.round(randn()*1.5),1,12);
+    if(Math.random()<.2)q.stopWin=pick([.03,.05,.1,.2,.5,1]);if(Math.random()<.2)q.stopLoss=pick([.1,.2,.3,.5,1]);return q};
+  const keepSet=new Set(keep),next=[...keep];
+  while(next.length<LAB_N)next.push(labState(next.length>=LAB_N-3?newProg():mut(pick(keep).p)));
+  L.list=next;logLine(`laboratório de lucro, geração ${L.gen}: ${keep.length} programas mantidos, o resto substituído`)}
+function labReport(U){const L=U.lab;if(!L)return null;
+  return L.list.filter(s=>s.oos.ses.n>=5).map(s=>({txt:progText2(s.p),ses:s.oos.ses.n,win:s.oos.win/s.oos.ses.n,mean:s.oos.ses.mean,vol:s.oos.vol,perVol:s.oos.vol?s.oos.pnl/s.oos.vol:0,z:s.oos.ret.n>30?s.oos.ret.mean/wSE(s.oos.ret):0,n:s.oos.ret.n}))
+    .sort((a,b)=>b.mean-a.mean).slice(0,6)}
+
 /* ---- SIMULAÇÃO / AUTOTESTE ---- */
 function simBet(U,amt,arm){
   let roll=Math.floor(Math.random()*10000)/100;
@@ -390,5 +440,5 @@ function selfTest(){
   return ST.promise}
 
 
-if(typeof module!=="undefined"&&module.exports)module.exports={progText,rakeRate,EXPERTS,predZ,ruleText,newPred,evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
+if(typeof module!=="undefined"&&module.exports)module.exports={labStep,labReport,newProg,labEvolve,progText,rakeRate,EXPERTS,predZ,ruleText,newPred,evalStep,EVC,VER,POL,tierOf,ARMS,CHANCES,HOOK,STORE,ST,mkU,buildSwarm,Agent,settle,observe,HP,HP_SET,refreshEdge,evolve,genReady,selfTest,cachedTest,
   bestZ,diagStats,simTick,armLabel,ctxOf,postStats,diversity,dice,fmt,clamp,pick,W,welford,wSE,ciOf,F,runSim,judge,logLine};

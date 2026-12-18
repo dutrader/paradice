@@ -17,7 +17,9 @@ header{position:sticky;top:0;z-index:20;display:flex;gap:10px;align-items:center
 .pill.on{color:#062b23;background:var(--acc);border-color:var(--acc)}
 .pill.live{color:#2b0d12;background:var(--lose);border-color:var(--lose)}
 .pill.paper{color:#221a05;background:var(--warn);border-color:var(--warn)}
-main{max-width:1180px;margin:0 auto;padding:16px;display:grid;gap:14px}
+main{max-width:1180px;margin:0 auto;padding:16px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+section{min-width:0}
+#agents,#book,.heat,.kpi{min-width:0}
 section{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:14px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 @media(max-width:820px){.grid2{grid-template-columns:1fr}}
@@ -140,6 +142,13 @@ ol{margin:8px 0 0;padding-left:18px} li{margin:3px 0}
   <p class="small muted" style="margin:8px 0 0">Cada previsor chuta antes do roll e só é pontuado em rolls que ainda não viu. Acaso = 50%. Para lucrar é preciso mais de 50,51%. Como são 12 previsores testados juntos, só conta um z acima de 4.</p>
   <div id="predVerdict" class="verdict neutral">Coletando…</div>
   <div id="predBody" class="small mono muted" style="margin-top:8px"></div>
+</section>
+
+<section>
+  <h2>Laboratório de lucro (modos automáticos)</h2>
+  <p class="small muted" style="margin:8px 0 0">24 programas completos jogam cada roll na banca virtual: multiplicador que sobe na perda, aposta que cresce na perda ou no ganho, limite de passos, stop win e stop loss. A cada 3.000 rolls os melhores geram variações. Os números abaixo contam só rolls jogados DEPOIS de o programa ser escolhido (fora da amostra); sem isso, a sorte pareceria habilidade. Cada sessão recomeça com banca 1. Mostra o lucro médio por sessão e o resultado por volume apostado, que é o número que decide.</p>
+  <div id="labVerdict" class="verdict neutral">Coletando…</div>
+  <div id="labBody" class="small mono muted" style="margin-top:8px;overflow-wrap:anywhere;word-break:break-word"></div>
 </section>
 
 <section id="evol">
@@ -295,10 +304,15 @@ function draw(){
   $("book").innerHTML=TIERS.map(t=>{const top=U.agents.flatMap(a=>Object.entries((a.book||{})[t]||{}).map(([k,x])=>[k,x,a.name])).filter(x=>x[1].n>=5).sort((x,y)=>y[1].sum/y[1].n-x[1].sum/x[1].n).slice(0,4);
     return `<div><h4>saldo ${t==="medio"?"médio":t}</h4>${top.length?top.map(([k,x,nm])=>{const[s,d]=k.split("|");return `${nm}: ${s} por ${d} jogada${d>1?"s":""}: ${fmt((Math.exp(x.sum/x.n)-1)*100,2)}% por período (${x.n} testes)`}).join("<br>"):"ainda testando"}</div>`}).join("");
   if(S.seedApi)$("seedApi").textContent=S.seedApi.join("\n");
-  renderPred(U);renderEvol(U);renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
+  renderLab(U,S);renderPred(U);renderEvol(U);renderHeat(U);renderAgents(U);drawEquity(U);drawHist(U);
   const ch=U.agents.filter(a=>!a.dead).sort((x,y)=>y.score-x.score)[0];
   if(ch)$("bestGenome").textContent=JSON.stringify({agente:ch.name,score:+ch.score.toFixed(4),apostas:ch.rs.n,...ch.g},null,1);
 }
+function renderLab(U,S){const l=S.U&&S.U.lab,v=$("labVerdict");if(!l||!l.length){v.textContent="Coletando as primeiras gerações (os números só aparecem depois que um programa é escolhido e jogado de novo).";return}
+  const best=Math.max(...l.map(x=>x.z)),pv=l.reduce((m,x)=>x.perVol>m?x.perVol:m,-9);
+  v.className="verdict "+(best>=4?"ok":"neutral");
+  v.textContent=`Geração ${S.U.labGen||0}. Melhor resultado por volume: ${fmt(pv*100,2)}% (o esperado no dado justo é −0,89%). `+(best>=4?"Um programa passou de z 4: precisa se repetir em rolls novos.":"Nenhum passou de z 4 (com 24 programas, valores menores são sorte).");
+  $("labBody").innerHTML=l.map(x=>`<div style="margin-bottom:8px"><b style="color:var(--txt)">${fmt(x.mean*100,2)}%/sessão</b> · vitórias ${fmt(x.win*100,0)}% de ${x.ses} sessões · por volume ${fmt(x.perVol*100,2)}% · z ${fmt(x.z,2)}<br>${x.txt}</div>`).join("")}
 function renderPred(U){const P=U.pred,v=$("predVerdict");if(!P||!P.n)return;
   const pc=(h)=>fmt(h/P.n*100,2)+"%",z=predZ(P.hit,P.n),best=Math.max(...P.h.map(h=>predZ(h,P.n)),z);
   v.className="verdict "+(P.n>=5000&&best>=4?"ok":"neutral");
